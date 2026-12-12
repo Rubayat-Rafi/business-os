@@ -1,0 +1,711 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgRole {
+  org_owner
+  regional_manager
+  store_manager
+  reviewer_accountant
+  employee
+  connector_service
+}
+
+enum RecordStatus {
+  active
+  inactive
+  archived
+}
+
+enum InventoryAuthorityMode {
+  businessos_ledger
+  external_authority
+}
+
+enum SupportGrantScope {
+  read_documents
+  read_diagnostics
+}
+
+enum CustomFieldType {
+  text
+  long_text
+  integer
+  decimal
+  currency
+  date
+  datetime
+  boolean
+  select
+  multi_select
+  attachment_ref
+}
+
+enum ConfigScopeType {
+  platform
+  organization
+  location
+  role
+  user
+}
+
+enum ConfigStatus {
+  draft
+  published
+  archived
+}
+
+enum ConfigVersionStatus {
+  draft
+  published
+  rolled_back
+  archived
+}
+
+enum ConfigRequestStatus {
+  submitted
+  under_review
+  approved
+  rejected
+  published
+}
+
+enum DocumentScopeType {
+  organization
+  locations
+}
+
+enum DocumentStatus {
+  draft
+  verified
+  upcoming
+  due
+  overdue
+  paid
+  renewed
+  waived
+  canceled
+}
+
+enum IngestionSourceChannel {
+  manual_upload
+  email_forwarding
+  gmail_api
+  api_connector
+}
+
+enum ProcessingJobStatus {
+  received
+  quarantined
+  queued
+  extracting
+  validating
+  needs_review
+  validated
+  posted
+  reconciled
+  failed
+  dead_letter
+}
+
+enum IntegrationCategory {
+  email
+  pos
+  ai
+  external_inventory
+}
+
+enum IntegrationStatus {
+  mock_ready
+  connected
+  disconnected
+  degraded
+  error
+}
+
+enum OutboxStatus {
+  pending
+  processing
+  delivered
+  failed
+}
+
+model Organization {
+  id               String       @id @default(uuid()) @db.Uuid
+  slug             String       @unique
+  name             String
+  industryVertical String       @default("retail_fuel")
+  status           RecordStatus @default(active)
+  settings         Json         @default("{}")
+  createdAt        DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime     @updatedAt @db.Timestamptz(6)
+
+  locations              Location[]
+  memberships            Membership[]
+  locationMemberships    LocationMembership[]
+  supportGrants          SupportGrant[]
+  fieldDefinitions       FieldDefinition[]
+  configurationVersions  ConfigurationVersion[]
+  formLayouts            FormLayout[]
+  tableViews             TableView[]
+  dashboardLayouts       DashboardLayout[]
+  extractionSchemas      ExtractionSchema[]
+  workflowDefinitions    WorkflowDefinition[]
+  featureFlags           FeatureFlag[]
+  configurationRequests  ConfigurationRequest[]
+  documents              Document[]
+  documentVersions       DocumentVersion[]
+  documentLocations      DocumentLocation[]
+  processingJobs         ProcessingJob[]
+  suppliers              Supplier[]
+  fuelDeliveries         FuelDelivery[]
+  products               Product[]
+  integrationConnections IntegrationConnection[]
+  auditEvents            AuditEvent[]
+  outboxEvents           OutboxEvent[]
+}
+
+model Location {
+  id                     String                 @id @default(uuid()) @db.Uuid
+  organizationId         String                 @db.Uuid
+  code                   String
+  name                   String
+  address                String?
+  timezone               String                 @default("America/Chicago")
+  locationType           String                 @default("gas_convenience")
+  status                 RecordStatus           @default(active)
+  inventoryAuthorityMode InventoryAuthorityMode @default(businessos_ledger)
+  externalMappings       Json                   @default("{}")
+  customFields           Json                   @default("{}")
+  configVersionUsed      Int?
+  createdAt              DateTime               @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime               @updatedAt @db.Timestamptz(6)
+
+  organization           Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  locationMemberships    LocationMembership[]
+  fieldDefinitions       FieldDefinition[]
+  configurationVersions  ConfigurationVersion[]
+  formLayouts            FormLayout[]
+  tableViews             TableView[]
+  dashboardLayouts       DashboardLayout[]
+  documentLocations      DocumentLocation[]
+  fuelDeliveries         FuelDelivery[]
+  integrationConnections IntegrationConnection[]
+
+  @@unique([organizationId, code])
+  @@unique([id, organizationId])
+  @@index([organizationId, status])
+}
+
+model User {
+  id              String       @id @default(uuid()) @db.Uuid
+  email           String       @unique
+  passwordHash    String
+  displayName     String
+  isPlatformAdmin Boolean      @default(false)
+  status          RecordStatus @default(active)
+  lastLoginAt     DateTime?    @db.Timestamptz(6)
+  createdAt       DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(6)
+
+  memberships             Membership[]
+  grantedSupportGrants    SupportGrant[]         @relation("SupportGrantGrantedBy")
+  receivedSupportGrants   SupportGrant[]         @relation("SupportGrantPlatformAdmin")
+  assignedDashboards      DashboardLayout[]
+  submittedConfigRequests ConfigurationRequest[] @relation("ConfigRequestRequester")
+  reviewedConfigRequests  ConfigurationRequest[] @relation("ConfigRequestReviewer")
+  uploadedDocuments       Document[]
+  auditEvents             AuditEvent[]
+}
+
+model Membership {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  userId         String       @db.Uuid
+  role           OrgRole
+  status         RecordStatus @default(active)
+  invitedById    String?      @db.Uuid
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(6)
+
+  organization        Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  locationMemberships LocationMembership[]
+
+  @@unique([organizationId, userId])
+  @@unique([id, organizationId])
+  @@index([userId, status])
+}
+
+model LocationMembership {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  membershipId   String   @db.Uuid
+  locationId     String   @db.Uuid
+  roleOverride   OrgRole?
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  membership   Membership   @relation(fields: [membershipId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  location     Location     @relation(fields: [locationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([membershipId, locationId])
+  @@index([organizationId, locationId])
+}
+
+model SupportGrant {
+  id                  String            @id @default(uuid()) @db.Uuid
+  organizationId      String            @db.Uuid
+  grantedByUserId     String            @db.Uuid
+  platformAdminUserId String            @db.Uuid
+  reason              String
+  scope               SupportGrantScope @default(read_documents)
+  expiresAt           DateTime          @db.Timestamptz(6)
+  revokedAt           DateTime?         @db.Timestamptz(6)
+  createdAt           DateTime          @default(now()) @db.Timestamptz(6)
+
+  organization  Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  grantedBy     User         @relation("SupportGrantGrantedBy", fields: [grantedByUserId], references: [id])
+  platformAdmin User         @relation("SupportGrantPlatformAdmin", fields: [platformAdminUserId], references: [id])
+
+  @@index([organizationId, platformAdminUserId, expiresAt])
+}
+
+model ModuleDefinition {
+  id                   String       @id @default(uuid()) @db.Uuid
+  moduleKey            String       @unique
+  label                String
+  description          String?
+  isCore               Boolean      @default(true)
+  supportsCustomFields Boolean      @default(true)
+  status               ConfigStatus @default(published)
+  version              Int          @default(1)
+  createdAt            DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime     @updatedAt @db.Timestamptz(6)
+
+  fieldDefinitions FieldDefinition[]
+}
+
+model FieldDefinition {
+  id              String          @id @default(uuid()) @db.Uuid
+  stableFieldKey  String
+  moduleKey       String
+  scopeType       ConfigScopeType @default(organization)
+  organizationId  String?         @db.Uuid
+  locationId      String?         @db.Uuid
+  targetRole      OrgRole?
+  label           String
+  fieldType       CustomFieldType
+  required        Boolean         @default(false)
+  defaultValue    Json?
+  validationRules Json            @default("{}")
+  options         Json?
+  displayOrder    Int             @default(0)
+  isArchived      Boolean         @default(false)
+  status          ConfigStatus    @default(draft)
+  version         Int             @default(1)
+  createdByUserId String          @db.Uuid
+  publishedAt     DateTime?       @db.Timestamptz(6)
+  createdAt       DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(6)
+
+  module           ModuleDefinition  @relation(fields: [moduleKey], references: [moduleKey])
+  organization     Organization?     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location         Location?         @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  fieldPermissions FieldPermission[]
+
+  @@index([moduleKey, organizationId, locationId, status, isArchived])
+  @@index([stableFieldKey, moduleKey])
+}
+
+model FieldPermission {
+  id                String  @id @default(uuid()) @db.Uuid
+  fieldDefinitionId String  @db.Uuid
+  role              OrgRole
+  canView           Boolean @default(true)
+  canEdit           Boolean @default(true)
+  canExport         Boolean @default(true)
+  canAiAccess       Boolean @default(false)
+
+  fieldDefinition FieldDefinition @relation(fields: [fieldDefinitionId], references: [id], onDelete: Cascade)
+
+  @@unique([fieldDefinitionId, role])
+}
+
+model ConfigurationVersion {
+  id                        String              @id @default(uuid()) @db.Uuid
+  scopeType                 ConfigScopeType
+  organizationId            String?             @db.Uuid
+  locationId                String?             @db.Uuid
+  targetRole                OrgRole?
+  moduleKey                 String
+  version                   Int
+  status                    ConfigVersionStatus @default(draft)
+  snapshot                  Json
+  diffSummary               Json                @default("{}")
+  createdByUserId           String              @db.Uuid
+  publishedByUserId         String?             @db.Uuid
+  publishedAt               DateTime?           @db.Timestamptz(6)
+  rolledBackFromVersionId   String?             @db.Uuid
+  createdAt                 DateTime            @default(now()) @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location?     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@index([moduleKey, organizationId, locationId, version])
+}
+
+model FormLayout {
+  id              String          @id @default(uuid()) @db.Uuid
+  scopeType       ConfigScopeType @default(organization)
+  organizationId  String?         @db.Uuid
+  locationId      String?         @db.Uuid
+  targetRole      OrgRole?
+  moduleKey       String
+  name            String
+  sections        Json
+  status          ConfigStatus    @default(draft)
+  version         Int             @default(1)
+  createdByUserId String          @db.Uuid
+  createdAt       DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location?     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@index([moduleKey, organizationId, status])
+}
+
+model TableView {
+  id              String          @id @default(uuid()) @db.Uuid
+  scopeType       ConfigScopeType @default(organization)
+  organizationId  String?         @db.Uuid
+  locationId      String?         @db.Uuid
+  targetRole      OrgRole?
+  moduleKey       String
+  name            String
+  columns         Json
+  defaultSort     Json?
+  status          ConfigStatus    @default(draft)
+  version         Int             @default(1)
+  createdByUserId String          @db.Uuid
+  createdAt       DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location?     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@index([moduleKey, organizationId, status])
+}
+
+model DashboardLayout {
+  id              String          @id @default(uuid()) @db.Uuid
+  scopeType       ConfigScopeType @default(organization)
+  organizationId  String?         @db.Uuid
+  locationId      String?         @db.Uuid
+  targetRole      OrgRole?
+  assignedUserId  String?         @db.Uuid
+  name            String
+  widgets         Json
+  status          ConfigStatus    @default(draft)
+  version         Int             @default(1)
+  createdByUserId String          @db.Uuid
+  createdAt       DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location?     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  assignedUser User?         @relation(fields: [assignedUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, targetRole, assignedUserId, status])
+}
+
+model ExtractionSchema {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String?      @db.Uuid
+  documentType    String
+  name            String
+  version         Int          @default(1)
+  schemaSpec      Json
+  instructions    String?
+  status          ConfigStatus @default(draft)
+  createdByUserId String       @db.Uuid
+  publishedAt     DateTime?    @db.Timestamptz(6)
+  createdAt       DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([documentType, organizationId, status])
+}
+
+model WorkflowDefinition {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String?      @db.Uuid
+  name            String
+  triggerType     String
+  conditionSpec   Json
+  actionSpec      Json
+  status          ConfigStatus @default(draft)
+  version         Int          @default(1)
+  createdByUserId String       @db.Uuid
+  createdAt       DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, triggerType, status])
+}
+
+model FeatureFlag {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String?  @db.Uuid
+  flagKey         String
+  enabled         Boolean  @default(false)
+  metadata        Json     @default("{}")
+  updatedByUserId String   @db.Uuid
+  updatedAt       DateTime @updatedAt @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, flagKey])
+}
+
+model ConfigurationRequest {
+  id                String              @id @default(uuid()) @db.Uuid
+  organizationId    String              @db.Uuid
+  requestedByUserId String              @db.Uuid
+  moduleKey         String
+  requestType       String
+  title             String
+  details           Json
+  status            ConfigRequestStatus @default(submitted)
+  reviewedByUserId  String?             @db.Uuid
+  resolutionNote    String?
+  createdAt         DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime            @updatedAt @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedBy  User         @relation("ConfigRequestRequester", fields: [requestedByUserId], references: [id])
+  reviewedBy   User?        @relation("ConfigRequestReviewer", fields: [reviewedByUserId], references: [id])
+
+  @@index([organizationId, status])
+}
+
+model Document {
+  id                String            @id @default(uuid()) @db.Uuid
+  organizationId    String            @db.Uuid
+  uploadedByUserId  String            @db.Uuid
+  documentType      String
+  title             String
+  issuer            String?
+  referenceNumber   String?
+  issueDate         DateTime?         @db.Timestamptz(6)
+  dueDate           DateTime?         @db.Timestamptz(6)
+  expiryDate        DateTime?         @db.Timestamptz(6)
+  amount            Decimal?          @db.Decimal(18, 4)
+  currency          String?           @default("USD")
+  status            DocumentStatus    @default(draft)
+  scopeType         DocumentScopeType @default(organization)
+  customFields      Json              @default("{}")
+  configVersionUsed Int?
+  createdAt         DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime          @updatedAt @db.Timestamptz(6)
+
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  uploadedBy        User               @relation(fields: [uploadedByUserId], references: [id])
+  versions          DocumentVersion[]
+  documentLocations DocumentLocation[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, documentType, status])
+  @@index([organizationId, dueDate])
+}
+
+model DocumentVersion {
+  id               String                 @id @default(uuid()) @db.Uuid
+  organizationId   String                 @db.Uuid
+  documentId       String                 @db.Uuid
+  versionNumber    Int
+  storageKey       String
+  fileName         String
+  mimeType         String
+  sizeBytes        Int
+  sha256Hash       String
+  sourceChannel    IngestionSourceChannel @default(manual_upload)
+  externalSourceId String?
+  createdByUserId  String                 @db.Uuid
+  createdAt        DateTime               @default(now()) @db.Timestamptz(6)
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  document       Document        @relation(fields: [documentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  processingJobs ProcessingJob[]
+
+  @@unique([documentId, versionNumber])
+  @@unique([id, organizationId])
+  @@index([organizationId, sha256Hash])
+}
+
+model DocumentLocation {
+  id             String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  documentId     String @db.Uuid
+  locationId     String @db.Uuid
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  document     Document     @relation(fields: [documentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  location     Location     @relation(fields: [locationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([documentId, locationId])
+  @@index([organizationId, locationId])
+}
+
+model ProcessingJob {
+  id                String              @id @default(uuid()) @db.Uuid
+  organizationId    String              @db.Uuid
+  documentVersionId String?             @db.Uuid
+  jobType           String
+  status            ProcessingJobStatus @default(received)
+  attemptCount      Int                 @default(0)
+  maxAttempts       Int                 @default(3)
+  idempotencyKey    String
+  payload           Json                @default("{}")
+  result            Json?
+  lastError         String?
+  scheduledAt       DateTime            @default(now()) @db.Timestamptz(6)
+  startedAt         DateTime?           @db.Timestamptz(6)
+  completedAt       DateTime?           @db.Timestamptz(6)
+  createdAt         DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime            @updatedAt @db.Timestamptz(6)
+
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  documentVersion DocumentVersion? @relation(fields: [documentVersionId, organizationId], references: [id, organizationId], onDelete: SetNull)
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status, scheduledAt])
+}
+
+model Supplier {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String
+  supplierCode   String
+  status         RecordStatus @default(active)
+  customFields   Json         @default("{}")
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(6)
+
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  fuelDeliveries FuelDelivery[]
+
+  @@unique([organizationId, supplierCode])
+  @@unique([id, organizationId])
+}
+
+model FuelDelivery {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @db.Uuid
+  locationId        String   @db.Uuid
+  supplierId        String?  @db.Uuid
+  bolReference      String
+  deliveryTimestamp DateTime @db.Timestamptz(6)
+  fuelGrade         String
+  quantityGallons   Decimal  @db.Decimal(18, 4)
+  quotedUnitPrice   Decimal? @db.Decimal(18, 4)
+  currency          String   @default("USD")
+  status            String   @default("awaiting_invoice")
+  customFields      Json     @default("{}")
+  configVersionUsed Int?
+  createdByUserId   String   @db.Uuid
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location     @relation(fields: [locationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  supplier     Supplier?    @relation(fields: [supplierId, organizationId], references: [id, organizationId], onDelete: SetNull)
+
+  @@unique([organizationId, bolReference])
+  @@index([organizationId, locationId, deliveryTimestamp])
+}
+
+model Product {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @db.Uuid
+  upc               String?
+  sku               String
+  name              String
+  baseUnit          String   @default("each")
+  casePackSize      Int?
+  customFields      Json     @default("{}")
+  configVersionUsed Int?
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, sku])
+  @@index([organizationId, upc])
+}
+
+model IntegrationConnection {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  locationId     String?             @db.Uuid
+  category       IntegrationCategory
+  providerKey    String
+  displayName    String
+  status         IntegrationStatus   @default(mock_ready)
+  capabilities   Json                @default("{}")
+  lastSyncAt     DateTime?           @db.Timestamptz(6)
+  lastError      String?
+  config         Json                @default("{}")
+  createdAt      DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime            @updatedAt @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location?    @relation(fields: [locationId, organizationId], references: [id, organizationId], onDelete: SetNull)
+
+  @@index([organizationId, category, status])
+}
+
+model AuditEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @db.Uuid
+  actorUserId    String?  @db.Uuid
+  action         String
+  targetType     String
+  targetId       String
+  correlationId  String?
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  actor        User?         @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([targetType, targetId])
+}
+
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  organizationId String?     @db.Uuid
+  eventType     String
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  status        OutboxStatus @default(pending)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now()) @db.Timestamptz(6)
+  processedAt   DateTime?    @db.Timestamptz(6)
+  createdAt     DateTime     @default(now()) @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextAttemptAt])
+  @@index([organizationId, eventType])
+}

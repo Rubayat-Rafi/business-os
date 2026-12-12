@@ -1,0 +1,20 @@
+{
+  "isSynthetic": true,
+  "documentType": "fuel_delivery",
+  "schemaVersion": 1,
+  "supplierAccount": "SYNTH-FUEL-001",
+  "deliveryReference": "SYNTH-BOL-1001",
+  "deliveryDate": "2026-12-10",
+  "lines": [
+    {
+      "fuelGrade": "regular",
+      "quantity": "2000.0000",
+      "unit": "gallon",
+      "quotedUnitPrice": "2.5000",
+      "currency": "USD"
+    }
+  ],
+  "customFields": {
+    "fld_truck_number": "TR-104"
+  }
+}
