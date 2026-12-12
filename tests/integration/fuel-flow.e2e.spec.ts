@@ -214,4 +214,57 @@ describe("Fuel flow: log delivery, add invoice, check each grade against the del
     const task = await dbHarness.prisma.reviewTask.findUniqueOrThrow({ where: { id: upload.body.savedTargetId } });
     expect(task.status).toBe("pending_review");
   });
+
+  it("lets a store employee log a delivery with a ticket photo at their own store only", async () => {
+    const login = await api().post("/api/v1/auth/login").send({ email: "employee@starmike-synth.local", password: DEV_PASSWORD }).expect(201);
+    const emp = login.body.accessToken as string;
+    const asEmp = (r: request.Test) => r.set("Authorization", `Bearer ${emp}`);
+    const me = await asEmp(api().get("/api/v1/me")).expect(200);
+    const own = (me.body.accessibleLocations as Array<{ id: string }>).map((l) => l.id);
+    expect(own).toEqual([storeA]);
+
+    const ticketText = "GULF WHOLESALE FUEL\nBill of Lading: BOL-88001\nRegular 1,200 gal @ $2.610";
+    const photo = await asEmp(api().post("/api/v1/intake/pdf-extract-save"))
+      .send({
+        fileName: "ticket.txt",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from(ticketText).toString("base64"),
+        targetHint: "fuel_delivery",
+        locationId: storeA,
+        attachOnly: true,
+      })
+      .expect(201);
+    expect(photo.body.savedTargetType).toBe("document");
+    expect(JSON.stringify(photo.body.extracted.fields)).toContain("BOL-88001");
+
+    // An upload that would open an Inbox review is refused for an employee.
+    await asEmp(api().post("/api/v1/intake/pdf-extract-save"))
+      .send({ fileName: "bill.txt", mimeType: "text/plain", contentBase64: Buffer.from("Amount Due: $10").toString("base64"), locationId: storeA })
+      .expect(403);
+
+    const logged = await asEmp(api().post("/api/v1/fuel/loads"))
+      .send({
+        locationId: storeA,
+        supplierName: "Gulf Wholesale Fuel",
+        ticket: "BOL-88001",
+        deliveredAt: `${daysAgo(0)}T15:00:00.000Z`,
+        lines: [{ grade: "Regular", gallons: "1200", dayPrice: "2.61" }],
+        sourceDocumentId: photo.body.documentId,
+      })
+      .expect(201);
+    expect(logged.body.ticket).toBe("BOL-88001");
+
+    await asEmp(api().post("/api/v1/fuel/loads"))
+      .send({ locationId: storeB, deliveredAt: `${daysAgo(0)}T15:00:00.000Z`, lines: [{ grade: "Regular", gallons: "500" }] })
+      .expect(403);
+    await asEmp(api().get("/api/v1/fuel/board")).expect(403);
+    await asEmp(api().post("/api/v1/fuel/invoices/enter"))
+      .send({ invoiceNumber: "X-1", invoiceDate: daysAgo(0), lines: [{ grade: "Regular", gallons: "1", unitPrice: "1" }] })
+      .expect(403);
+
+    const board = await auth(api().get(`/api/v1/fuel/board?locationId=${storeA}`)).expect(200);
+    const load = (board.body.loads as Array<{ ticket: string; ticketDocumentId: string | null; state: string }>).find((l) => l.ticket === "BOL-88001");
+    expect(load?.ticketDocumentId).toBe(photo.body.documentId);
+    expect(load?.state).toBe("waiting_for_invoice");
+  }, 60_000);
 });

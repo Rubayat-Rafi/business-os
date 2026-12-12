@@ -358,7 +358,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
         locationId: summitLocations[0].id,
         category: "pos",
         providerKey: "mock-pos-passport-fixture",
-        displayName: "Gilbarco Passport (Synthetic Mock Fixture)",
+        displayName: "Gilbarco Passport register",
         status: "mock_ready",
         capabilities: {
           supportsProducts: true,

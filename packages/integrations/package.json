@@ -22,6 +22,7 @@
     "@businessos/shared": "workspace:*",
     "@napi-rs/canvas": "^1.2.1",
     "@tesseract.js-data/eng": "^1.0.0",
+    "heic-decode": "^2.1.0",
     "tesseract.js": "^7.0.0",
     "unpdf": "^3.0.0"
   },

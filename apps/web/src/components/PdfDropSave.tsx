@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { CheckCircle2, Upload } from "lucide-react";
+import { Camera, CheckCircle2, Upload } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
 
 export interface PdfIntakeResult {
@@ -50,6 +50,8 @@ export function inferMimeType(file: File): string {
     heic: "image/heic",
     heif: "image/heif",
     tif: "image/tiff",
+    bmp: "image/bmp",
+    gif: "image/gif",
     tiff: "image/tiff",
     txt: "text/plain",
     csv: "text/csv",
@@ -59,7 +61,7 @@ export function inferMimeType(file: File): string {
   return byExt[ext] ?? "application/octet-stream";
 }
 
-export const UPLOAD_ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.tif,.tiff,.txt,.csv,.json,image/*,application/pdf";
+export const UPLOAD_ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.tif,.tiff,.bmp,.gif,.txt,.csv,.json,image/*,application/pdf";
 
 export function PdfDropSave({
   token,
@@ -79,39 +81,51 @@ export function PdfDropSave({
   onCompleted?: (res: PdfIntakeResult) => void;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [busy, setBusy] = useState(false);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [error, setError] = useState("");
-  const [done, setDone] = useState("");
+  const [errors, setErrors] = useState<string[]>([]);
+  const [done, setDone] = useState<string[]>([]);
 
-  async function processFile(file: File) {
-    setError("");
-    setDone("");
-    if (file.size > MAX_BYTES) {
-      setError(`"${file.name}" is larger than 15 MB. Send a smaller copy or a photo.`);
-      return;
+  async function uploadOne(file: File): Promise<PdfIntakeResult> {
+    if (file.size > MAX_BYTES) throw new Error(`"${file.name}" is larger than 15 MB. Send a smaller copy or a photo.`);
+    if (file.size === 0) throw new Error(`"${file.name}" is empty.`);
+    const contentBase64 = await fileToBase64(file);
+    return apiRequest<PdfIntakeResult>("/intake/pdf-extract-save", {
+      token,
+      method: "POST",
+      body: {
+        fileName: (file.name || "photo.jpg").slice(0, 160),
+        mimeType: inferMimeType(file),
+        contentBase64,
+        targetHint,
+        ...(locationId ? { locationId } : {}),
+      },
+    });
+  }
+
+  /** Each file becomes its own item in Inbox. Files are sent one at a time so a phone on a slow line keeps up. */
+  async function processFiles(list: FileList | File[]) {
+    const files = Array.from(list);
+    if (files.length === 0) return;
+    setErrors([]);
+    setDone([]);
+    const okMessages: string[] = [];
+    const errMessages: string[] = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i]!;
+      setBusy(files.length > 1 ? `Reading ${i + 1} of ${files.length}...` : "Reading the file...");
+      try {
+        const res = await uploadOne(file);
+        okMessages.push(res.summaryMessage);
+        onCompleted?.(res);
+      } catch (err) {
+        errMessages.push(files.length > 1 ? `${file.name}: ${errorText(err)}` : errorText(err));
+      }
     }
-    setBusy(true);
-    try {
-      const contentBase64 = await fileToBase64(file);
-      const res = await apiRequest<PdfIntakeResult>("/intake/pdf-extract-save", {
-        token,
-        method: "POST",
-        body: {
-          fileName: file.name.slice(0, 160),
-          mimeType: inferMimeType(file),
-          contentBase64,
-          targetHint,
-          ...(locationId ? { locationId } : {}),
-        },
-      });
-      setDone(res.summaryMessage);
-      onCompleted?.(res);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
+    setBusy("");
+    setDone(okMessages);
+    setErrors(errMessages);
   }
 
   return (
@@ -126,8 +140,7 @@ export function PdfDropSave({
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          const f = e.dataTransfer.files?.[0];
-          if (f) void processFile(f);
+          if (e.dataTransfer.files?.length) void processFiles(e.dataTransfer.files);
         }}
       >
         <div className="row" style={{ gap: "0.85rem", flexWrap: "nowrap" }}>
@@ -139,32 +152,61 @@ export function PdfDropSave({
             <div className="upload-sub">{subtitle}</div>
           </div>
         </div>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => inputRef.current?.click()}>
-          <Upload />
-          {busy ? "Reading the file..." : buttonLabel}
-        </button>
+        <div className="row">
+          <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => cameraRef.current?.click()}>
+            <Camera />
+            Take a photo
+          </button>
+          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => inputRef.current?.click()}>
+            <Upload />
+            {busy || buttonLabel}
+          </button>
+        </div>
         <input
           ref={inputRef}
           type="file"
+          multiple
           accept={UPLOAD_ACCEPT}
-          disabled={busy}
+          disabled={Boolean(busy)}
           style={{ display: "none" }}
           onChange={(e) => {
-            const f = e.target.files?.[0];
+            const files = e.target.files ? Array.from(e.target.files) : [];
             e.target.value = "";
-            if (f) void processFile(f);
+            void processFiles(files);
+          }}
+        />
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          disabled={Boolean(busy)}
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            void processFiles(files);
           }}
         />
       </div>
-      {error && (
+      {errors.length > 0 && (
         <div role="alert" className="alert-banner error">
-          {error}
+          <div>
+            {errors.map((m, i) => (
+              <div key={i}>{m}</div>
+            ))}
+          </div>
         </div>
       )}
-      {done && (
+      {done.length > 0 && (
         <div role="status" className="alert-banner ok">
           <CheckCircle2 />
-          <span>{done}</span>
+          <div>
+            {done.length > 1 && <div style={{ fontWeight: 600 }}>{done.length} files saved to Inbox.</div>}
+            {done.map((m, i) => (
+              <div key={i}>{m}</div>
+            ))}
+          </div>
         </div>
       )}
     </div>

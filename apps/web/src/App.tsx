@@ -19,7 +19,7 @@ import { AiOpsWorkflowView } from "./features/AiOpsWorkflowView.tsx";
 import { ChatbotDrawer } from "./features/ChatbotDrawer.tsx";
 import { DashboardView } from "./features/DashboardView.tsx";
 import { FounderStudioView } from "./features/FounderStudioView.tsx";
-import { FuelView } from "./features/FuelView.tsx";
+import { EmployeeFuelView, FuelView } from "./features/FuelView.tsx";
 import { IntegrationsView } from "./features/IntegrationsView.tsx";
 import { InventoryView } from "./features/InventoryView.tsx";
 import { ReviewCenterView } from "./features/ReviewCenterView.tsx";
@@ -72,6 +72,7 @@ const NAV_ICONS: Record<string, LucideIcon> = {
   overview: LayoutDashboard,
   review: Inbox,
   fuel: Fuel,
+  fuel_log: Fuel,
   vault: Folder,
   inventory: Package,
   workforce: Clock,
@@ -89,6 +90,9 @@ interface NavCounts {
   inbox: number;
   fuel: number;
 }
+
+/** The only pages an employee account opens. */
+const EMPLOYEE_TABS = ["workforce", "fuel_log"];
 
 function getInitials(name: string): string {
   const parts = name.replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/);
@@ -111,6 +115,7 @@ export function App() {
   const [loginError, setLoginError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   const [offlineCount, setOfflineCount] = useState(() => getQueuedAttendancePunches().length);
+  const [syncNote, setSyncNote] = useState("");
   const [navCounts, setNavCounts] = useState<NavCounts>({ inbox: 0, fuel: 0 });
 
   // Sync browser back/forward navigation with state
@@ -178,7 +183,7 @@ export function App() {
           else if (profile.activeRole === "employee") nextTab = "workforce";
           else nextTab = "overview";
         }
-        if (profile.activeRole === "employee" && nextTab !== "workforce") {
+        if (profile.activeRole === "employee" && !EMPLOYEE_TABS.includes(nextTab)) {
           nextTab = "workforce";
         }
 
@@ -271,6 +276,7 @@ export function App() {
         ]
       : []),
     ...(hasTenantScope ? [{ key: "workforce", label: isEmployee ? "My shifts" : "Workforce" }] : []),
+    ...(hasTenantScope && isEmployee ? [{ key: "fuel_log", label: "Fuel delivery" }] : []),
     ...(manager ? [{ key: "integrations", label: "Connections" }] : []),
     ...(me.user.isPlatformAdmin ? [{ key: "founder", label: "Customize", section: "Admin" }] : []),
     ...(me.user.isPlatformAdmin ? [{ key: "aiops", label: "Rules and AI", section: "Admin" }] : []),
@@ -372,6 +378,11 @@ export function App() {
           </div>
 
           <div className="topbar-controls">
+            {syncNote && (
+              <span className="small muted" role="status">
+                {syncNote}
+              </span>
+            )}
             {offlineCount > 0 && (
               <button
                 type="button"
@@ -379,6 +390,13 @@ export function App() {
                 onClick={async () => {
                   const res = await flushOfflineAttendancePunches(token);
                   setOfflineCount(res.remaining);
+                  const parts = [
+                    res.synced > 0 ? `${res.synced} sent.` : "",
+                    res.remaining > 0 ? `${res.remaining} still waiting for a connection.` : "",
+                    res.refused.length > 0 ? `${res.refused.length} not accepted: ${res.refused[0]}` : "",
+                  ];
+                  setSyncNote(parts.filter(Boolean).join(" "));
+                  if (res.synced > 0) setRefreshTick((n) => n + 1);
                 }}
               >
                 Send {offlineCount} saved clock {offlineCount === 1 ? "punch" : "punches"}
@@ -451,6 +469,9 @@ export function App() {
               selectedRecordId={selectedRecordId}
             />
           )}
+          {activeTab === "fuel_log" && hasTenantScope && isEmployee && (
+            <EmployeeFuelView token={token} locations={me.accessibleLocations} selectedLocationId={selectedLocationId} />
+          )}
           {activeTab === "inventory" && hasTenantScope && (
             <InventoryView
               token={token}
@@ -466,6 +487,7 @@ export function App() {
               selectedLocationId={selectedLocationId}
               activeRole={me.activeRole}
               userDisplayName={me.user.displayName}
+              onOfflineQueueChange={setOfflineCount}
             />
           )}
           {activeTab === "integrations" && hasTenantScope && <IntegrationsView token={token} />}

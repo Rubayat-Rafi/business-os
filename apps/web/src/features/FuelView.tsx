@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, Plus, RefreshCw, Trash2, Truck, FileText, Tag } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Camera, ChevronDown, ChevronRight, ExternalLink, FileText, Image, Plus, RefreshCw, Tag, Trash2, Truck, Upload } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
-import { PdfDropSave } from "../components/PdfDropSave.tsx";
+import { PdfDropSave, UPLOAD_ACCEPT, fileToBase64, inferMimeType } from "../components/PdfDropSave.tsx";
+import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
 import {
   Badge,
   Empty,
@@ -65,6 +66,7 @@ interface Load {
   invoiceNumbers: string[];
   totalGallons: string;
   possibleOvercharge: string;
+  ticketDocumentId: string | null;
 }
 
 interface Board {
@@ -138,7 +140,8 @@ type SheetState =
   | null
   | { kind: "delivery" }
   | { kind: "invoice"; preset?: InvoicePreset }
-  | { kind: "price"; preset?: PricePreset };
+  | { kind: "price"; preset?: PricePreset }
+  | { kind: "ticket"; documentId: string; title: string };
 
 interface InvoicePreset {
   locationId?: string;
@@ -470,6 +473,25 @@ export function FuelView({
                             <tr className="detail-row">
                               <td colSpan={8}>
                                 <div className="check-detail">
+                                  {l.ticketDocumentId && (
+                                    <div className="row">
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() =>
+                                          setSheet({
+                                            kind: "ticket",
+                                            documentId: l.ticketDocumentId!,
+                                            title: l.ticket ? `Ticket ${l.ticket}` : "Delivery ticket",
+                                          })
+                                        }
+                                      >
+                                        <Image />
+                                        Ticket photo
+                                      </button>
+                                      <span className="small muted">Saved by the store with this delivery.</span>
+                                    </div>
+                                  )}
                                   {l.lines.map((x, i) => (
                                     <LineDetail
                                       key={`${x.grade}-${i}`}
@@ -527,6 +549,11 @@ export function FuelView({
             void load();
           }}
         />
+      )}
+      {sheet?.kind === "ticket" && (
+        <Sheet title={sheet.title} subtitle="The photo or file the store saved with this delivery." onClose={() => setSheet(null)}>
+          <SourcePreviewPanel token={token} documentId={sheet.documentId} />
+        </Sheet>
       )}
       {sheet?.kind === "price" && (
         <Sheet title="Add a day price" subtitle="The price per gallon on one day, with the place you read it." onClose={() => setSheet(null)}>
@@ -821,20 +848,27 @@ function GradeInput({ value, onChange, id }: { value: string; onChange: (v: stri
   );
 }
 
-function DeliverySheet({
+interface ReadResult {
+  documentId: string;
+  summaryMessage: string;
+  extracted: { fields?: Array<{ key: string; value: string }>; lineItems?: Array<{ fuelGrade?: string | null; quantity?: string | null; unitPrice?: string | null }> };
+}
+
+/** The form a store uses when the truck finishes. Managers open it from Fuel, employees from their own page. */
+export function DeliveryForm({
   token,
   locations,
   suppliers,
   defaultLocationId,
-  onClose,
   onSaved,
+  onCancel,
 }: {
   token: string;
   locations: LocationRow[];
   suppliers: Supplier[];
   defaultLocationId: string;
-  onClose: () => void;
   onSaved: (message: string) => void;
+  onCancel?: () => void;
 }) {
   const today = todayLocal();
   const [locationId, setLocationId] = useState(defaultLocationId || (locations.length === 1 ? locations[0]!.id : ""));
@@ -843,11 +877,63 @@ function DeliverySheet({
   const [ticket, setTicket] = useState("");
   const [note, setNote] = useState("");
   const [lines, setLines] = useState([{ grade: "Regular", gallons: "", dayPrice: "" }]);
+  const [photo, setPhoto] = useState<{ documentId: string; name: string; message: string } | null>(null);
+  const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
 
   function setLine(i: number, patch: Partial<{ grade: string; gallons: string; dayPrice: string }>) {
     setLines((prev) => prev.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  }
+
+  /** Fills only the boxes that are still empty, so nothing a person typed is replaced. */
+  function fillFrom(res: ReadResult) {
+    const fields = res.extracted.fields ?? [];
+    const get = (key: string) => fields.find((f) => f.key === key && f.value)?.value ?? "";
+    if (!ticket.trim()) setTicket(get("bolReference"));
+    if (!supplierName.trim()) setSupplierName(get("vendor"));
+    const readDate = (get("deliveryDate") || get("loadDate") || get("documentDate")).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(readDate) && readDate <= today && date === today) setDate(readDate);
+    const fuel = (res.extracted.lineItems ?? []).filter((l) => l.fuelGrade && l.quantity);
+    if (fuel.length > 0 && lines.every((l) => !l.gallons.trim())) {
+      setLines(fuel.map((l) => ({ grade: gradeName(String(l.fuelGrade)), gallons: String(l.quantity), dayPrice: l.unitPrice ? String(l.unitPrice) : "" })));
+    }
+  }
+
+  async function attach(file: File | undefined) {
+    if (!file) return;
+    setError("");
+    if (!locationId) {
+      setError("Pick the store first, then add the photo.");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setError("That photo is larger than 15 MB.");
+      return;
+    }
+    setReading(true);
+    try {
+      const res = await apiRequest<ReadResult>("/intake/pdf-extract-save", {
+        token,
+        method: "POST",
+        body: {
+          fileName: (file.name || "ticket.jpg").slice(0, 160),
+          mimeType: inferMimeType(file),
+          contentBase64: await fileToBase64(file),
+          targetHint: "fuel_delivery",
+          locationId,
+          attachOnly: true,
+        },
+      });
+      setPhoto({ documentId: res.documentId, name: file.name || "photo", message: res.summaryMessage });
+      fillFrom(res);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setReading(false);
+    }
   }
 
   async function save() {
@@ -874,6 +960,7 @@ function DeliverySheet({
           ticket: ticket.trim() || null,
           deliveredAt,
           note: note.trim() || null,
+          sourceDocumentId: photo?.documentId ?? null,
           lines: filled.map((l) => ({ grade: l.grade.trim(), gallons: cleanNumber(l.gallons), dayPrice: l.dayPrice.trim() ? cleanNumber(l.dayPrice) : null })),
         },
       });
@@ -886,21 +973,7 @@ function DeliverySheet({
   }
 
   return (
-    <Sheet
-      title="Log a delivery"
-      subtitle="Enter what the truck dropped today and the price per gallon of that day."
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void save()}>
-            {saving ? "Saving..." : "Save delivery"}
-          </button>
-        </>
-      }
-    >
+    <div className="stack" style={{ gap: "1rem" }}>
       {error && (
         <div role="alert" className="alert-banner error" style={{ margin: 0 }}>
           {error}
@@ -922,9 +995,66 @@ function DeliverySheet({
           Delivery date
           <input type="date" value={date} max={today} onChange={(e) => setDate(e.target.value)} />
         </label>
+      </div>
+
+      <div className="upload-zone" style={{ margin: 0 }}>
+        <div className="row" style={{ gap: "0.85rem", flexWrap: "nowrap" }}>
+          <div className="upload-icon">
+            <Camera />
+          </div>
+          <div>
+            <div className="upload-title">Photo of the delivery ticket</div>
+            <div className="upload-sub">Optional. Values read from it fill the empty boxes below. A PDF works too.</div>
+          </div>
+        </div>
+        <div className="row">
+          <button type="button" className="btn" disabled={reading} onClick={() => cameraRef.current?.click()}>
+            <Camera />
+            Take a photo
+          </button>
+          <button type="button" className="btn" disabled={reading} onClick={() => fileRef.current?.click()}>
+            <Upload />
+            {reading ? "Reading..." : "Choose a file"}
+          </button>
+        </div>
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            void attach(f);
+          }}
+        />
+        <input
+          ref={fileRef}
+          type="file"
+          accept={UPLOAD_ACCEPT}
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            void attach(f);
+          }}
+        />
+      </div>
+      {photo && (
+        <div role="status" className="alert-banner ok" style={{ margin: 0 }}>
+          {photo.message}
+        </div>
+      )}
+
+      <div className="form-grid top">
         <label>
           Vendor
-          <SupplierInput id="delivery-vendors" value={supplierName} onChange={setSupplierName} suppliers={suppliers} />
+          {suppliers.length > 0 ? (
+            <SupplierInput id="delivery-vendors" value={supplierName} onChange={setSupplierName} suppliers={suppliers} />
+          ) : (
+            <input value={supplierName} onChange={(e) => setSupplierName(e.target.value)} placeholder="Name on the ticket" />
+          )}
         </label>
         <label>
           Ticket or BOL number
@@ -972,7 +1102,7 @@ function DeliverySheet({
           Add another fuel
         </button>
         <p className="hint" style={{ marginTop: "0.5rem" }}>
-          If you leave the price empty, add it later under Day prices. The check waits for it.
+          If you leave the price empty, the owner adds it later under Day prices. The check waits for it.
         </p>
       </div>
 
@@ -981,18 +1111,86 @@ function DeliverySheet({
         <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
       </label>
 
-      <div>
-        <p className="section-label">Or send a photo of the delivery ticket</p>
-        <PdfDropSave
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        {onCancel && (
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        <button type="button" className="btn btn-primary" disabled={saving || reading} onClick={() => void save()}>
+          {saving ? "Saving..." : "Save delivery"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DeliverySheet({
+  token,
+  locations,
+  suppliers,
+  defaultLocationId,
+  onClose,
+  onSaved,
+}: {
+  token: string;
+  locations: LocationRow[];
+  suppliers: Supplier[];
+  defaultLocationId: string;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  return (
+    <Sheet title="Log a delivery" subtitle="Enter what the truck dropped and the price per gallon of that day." onClose={onClose}>
+      <DeliveryForm
+        token={token}
+        locations={locations}
+        suppliers={suppliers}
+        defaultLocationId={defaultLocationId}
+        onSaved={onSaved}
+        onCancel={onClose}
+      />
+    </Sheet>
+  );
+}
+
+/** What an employee sees: one form to log the delivery at their store. */
+export function EmployeeFuelView({ token, locations, selectedLocationId }: { token: string; locations: LocationRow[]; selectedLocationId: string }) {
+  const [done, setDone] = useState<string[]>([]);
+  const [formKey, setFormKey] = useState(0);
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Log a fuel delivery</h1>
+          <p className="page-subtitle">
+            When the truck finishes, enter what it delivered and the price of the day. Take a photo of the ticket if you have it.
+          </p>
+        </div>
+      </div>
+      {done.length > 0 && (
+        <div role="status" className="alert-banner ok">
+          <div>
+            {done.map((m, i) => (
+              <div key={i}>{m}</div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="card" style={{ maxWidth: 760 }}>
+        <DeliveryForm
+          key={formKey}
           token={token}
-          targetHint="fuel_delivery"
-          locationId={locationId || undefined}
-          title="Delivery ticket"
-          subtitle="Photo or PDF. It goes to Inbox to check before it is saved."
-          buttonLabel="Upload ticket"
+          locations={locations}
+          suppliers={[]}
+          defaultLocationId={selectedLocationId}
+          onSaved={(msg) => {
+            setDone((prev) => [msg, ...prev].slice(0, 5));
+            setFormKey((k) => k + 1);
+          }}
         />
       </div>
-    </Sheet>
+    </div>
   );
 }
 

@@ -1,7 +1,7 @@
 import { createCanvas } from "@napi-rs/canvas";
 import { describe, expect, it } from "vitest";
 import { findFields, parseDate, parseNumber } from "./find-fields.js";
-import { readDocument } from "./read-document.js";
+import { prepareUpload, readDocument } from "./read-document.js";
 
 // All documents below are synthetic. They copy the layout of common supplier paperwork, not real records.
 
@@ -164,9 +164,42 @@ describe("readDocument", () => {
     expect(reading.text).toContain("BOL-7788");
   });
 
-  it("refuses HEIC photos with a plain explanation instead of guessing", async () => {
+  it("reads a phone photo stored sideways with an orientation tag", async () => {
+    // The camera stores the picture turned a quarter turn and adds EXIF orientation 6. Viewers turn it upright.
+    const canvas = createCanvas(300, 900);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 300, 900);
+    ctx.translate(0, 900);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = "#000";
+    ctx.font = "30px sans-serif";
+    ctx.fillText("Bill of Lading: BOL-66231", 30, 60);
+    ctx.fillText("Regular 2,000 gal @ $2.500", 30, 130);
+    const jpeg = canvas.toBuffer("image/jpeg", 92);
+    const tiff = [0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    const payload = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00, ...tiff];
+    const app1 = Buffer.from([0xff, 0xe1, ((payload.length + 2) >> 8) & 0xff, (payload.length + 2) & 0xff, ...payload]);
+    const photo = Buffer.concat([jpeg.subarray(0, 2), app1, jpeg.subarray(2)]);
+    const reading = await readDocument({ bytes: photo, mimeType: "image/jpeg", fileName: "IMG_2041.JPG" });
+    expect(reading.method).toBe("image_ocr");
+    expect(reading.text).toContain("BOL-66231");
+  }, 60000);
+
+  it("explains a HEIC photo it cannot open instead of guessing", async () => {
     const reading = await readDocument({ bytes: Buffer.from([0, 1, 2]), mimeType: "image/heic", fileName: "IMG_0001.HEIC" });
     expect(reading.method).toBe("unreadable");
     expect(reading.warnings[0]).toContain("HEIC");
+  });
+
+  it("stores every file other than HEIC exactly as uploaded", async () => {
+    const bytes = Buffer.from("%PDF-1.4 sample");
+    const prepared = await prepareUpload({ bytes, mimeType: "application/pdf", fileName: "invoice.pdf" });
+    expect(prepared.convertedFrom).toBeNull();
+    expect(prepared.fileName).toBe("invoice.pdf");
+    expect(Buffer.from(prepared.bytes).equals(bytes)).toBe(true);
+    const broken = await prepareUpload({ bytes: Buffer.from([0, 1, 2]), mimeType: "image/heic", fileName: "IMG_0002.HEIC" });
+    expect(broken.convertedFrom).toBeNull();
+    expect(broken.fileName).toBe("IMG_0002.HEIC");
   });
 });

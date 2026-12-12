@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiRequest } from "../api.ts";
-import { ConfiguredCustomFieldSections, InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
+import { apiRequest, errorText } from "../api.ts";
+import { InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
+import { Badge, Empty, dateTime, storeLabel } from "../components/ui.tsx";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
 import { ReceivingView } from "./ReceivingView.tsx";
 
@@ -19,6 +20,18 @@ interface BalanceRow {
   lastSoldUtc?: string | null;
   lastCountedUtc?: string | null;
 }
+
+const MOVEMENT_LABEL: Record<string, string> = {
+  opening_balance: "Starting stock",
+  confirmed_receipt: "Delivery received",
+  pos_sale: "Sold",
+  pos_return: "Returned",
+  transfer_in: "Moved in from a store",
+  transfer_out: "Moved to a store",
+  physical_count_adjustment: "Count",
+  shrinkage_damage: "Damaged or lost",
+  compensating_correction: "Correction",
+};
 
 function stockDate(value: string | null | undefined): string {
   if (!value) return "";
@@ -103,7 +116,6 @@ export function InventoryView({
   const [productId, setProductId] = useState("");
   const [casesQty, setCasesQty] = useState("10");
   const [refNum, setRefNum] = useState("");
-  const [newProdCustom, setNewProdCustom] = useState<Record<string, unknown>>({});
 
   // Product edit state
   const [editingProdId, setEditingProdId] = useState<string | null>(null);
@@ -124,7 +136,7 @@ export function InventoryView({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
-  const { fields: customFields, sections: formSections, tableColumns } = useModuleMetadata(
+  const { tableColumns } = useModuleMetadata(
     token,
     "inventory_product",
     selectedLocationId || undefined,
@@ -147,7 +159,7 @@ export function InventoryView({
       if (locations[1] && !transferDestId) setTransferDestId(locations[1].id);
       setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }, [token, selectedLocationId, productId, locations, transferDestId]);
 
@@ -172,11 +184,11 @@ export function InventoryView({
       });
       setRefNum("");
       setShowManual(false);
-      setMessage("Draft receipt queued in Awaiting Physical Receiving.");
+      setMessage("Delivery saved. Confirm it under Deliveries when the goods are checked.");
       setSubTab("receiving");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -192,10 +204,10 @@ export function InventoryView({
         },
       });
       setEditingProdId(null);
-      setMessage("Product updated.");
+      setMessage("Product saved.");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -210,10 +222,10 @@ export function InventoryView({
         method: "POST",
         body: { locationId: locId, productId, countedEaches: countEaches, reason: countReason },
       });
-      setMessage("Physical count recorded and variance reconciled.");
+      setMessage("Count saved. On hand now matches the count.");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -235,10 +247,10 @@ export function InventoryView({
           reason: adjReason,
         },
       });
-      setMessage("Stock adjustment saved to ledger.");
+      setMessage("Change saved.");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -251,7 +263,7 @@ export function InventoryView({
     try {
       const text = await file.text();
       const rows = parseSimplePosCsv(text);
-      if (rows.length === 0) throw new Error("No POS transaction rows found in file.");
+      if (rows.length === 0) throw new Error("No sales rows were found in this file. Export it from the register as CSV.");
       const res = await apiRequest<{ batchId: string; summary: { matchedCount: number; unmatchedSkus: string[] } }>(
         "/inventory/imports/preview",
         {
@@ -265,10 +277,10 @@ export function InventoryView({
         matchedCount: res.summary.matchedCount,
         unmatchedSkus: res.summary.unmatchedSkus,
       });
-      setMessage(`Previewed ${file.name}: ${res.summary.matchedCount} matched row(s).`);
+      setMessage(`${file.name} read: ${res.summary.matchedCount} row${res.summary.matchedCount === 1 ? "" : "s"} matched a product. Check below, then add it to stock.`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -281,10 +293,10 @@ export function InventoryView({
         { token, method: "POST" },
       );
       setPreviewResult(null);
-      setMessage(`Committed POS import (${res.postedMovements} movement(s) posted, ${res.skippedDuplicates} duplicates skipped).`);
+      setMessage(`Register import added to stock: ${res.postedMovements} change${res.postedMovements === 1 ? "" : "s"}${res.skippedDuplicates > 0 ? `, ${res.skippedDuplicates} already imported before and skipped` : ""}.`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -297,7 +309,7 @@ export function InventoryView({
           <h1 className="page-title">Inventory</h1>
           <p className="page-subtitle">
             Stock on hand at each store, with the dates it was last received, sold and counted.
-            {lastCommitted?.committedAt && ` Last register import: ${new Date(lastCommitted.committedAt).toLocaleString()}.`}
+            {lastCommitted?.committedAt && ` Last register import: ${dateTime(lastCommitted.committedAt)}.`}
           </p>
         </div>
         <InlineConfigRequestWidget token={token} moduleKey="inventory_product" />
@@ -321,8 +333,7 @@ export function InventoryView({
               targetHint="inventory"
               locationId={selectedLocationId || locations[0]?.id}
               title="Upload a stock invoice or delivery slip"
-              subtitle="PDF or photo. BusinessOS reads the products and cases and puts them in Inbox to check."
-              buttonLabel="Upload file or photo"
+              subtitle="A PDF, a scan, or a phone photo. BusinessOS reads the products and cases and puts them in Inbox to check."
               onCompleted={(res) => {
                 setMessage(res.summaryMessage);
                 void load();
@@ -346,7 +357,6 @@ export function InventoryView({
                   <label>Receipt number<input value={refNum} onChange={(e) => setRefNum(e.target.value)} placeholder="Optional" /></label>
                   <button type="submit" className="btn btn-primary">Save delivery</button>
                 </div>
-                <ConfiguredCustomFieldSections fields={customFields} sections={formSections} values={newProdCustom} onChange={setNewProdCustom} />
               </form>
             )}
           </div>
@@ -427,61 +437,131 @@ export function InventoryView({
         <div style={{ display: "grid", gap: "1rem" }}>
           <div className="two-col-grid">
             <div className="card">
-              <h3 className="card-title">Physical Cycle Count</h3>
+              <h3 className="card-title">Count on the shelf</h3>
+              <p className="card-sub" style={{ marginBottom: "0.75rem" }}>
+                Enter what you counted. On hand is set to the count and the difference is kept in the history.
+              </p>
               <form onSubmit={submitPhysicalCount} className="form-grid">
-                <label>Product<select value={productId} onChange={(e) => setProductId(e.target.value)}>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-                <label>Counted Units<input value={countEaches} onChange={(e) => setCountEaches(e.target.value)} required /></label>
-                <label>Reason<input value={countReason} onChange={(e) => setCountReason(e.target.value)} /></label>
-                <button type="submit" className="btn btn-primary btn-sm">Post Physical Count</button>
+                <label>
+                  Product
+                  <select value={productId} onChange={(e) => setProductId(e.target.value)}>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Units counted
+                  <input inputMode="numeric" value={countEaches} onChange={(e) => setCountEaches(e.target.value)} required />
+                </label>
+                <label>
+                  Note
+                  <input value={countReason} onChange={(e) => setCountReason(e.target.value)} />
+                </label>
+                <div style={{ alignSelf: "end" }}>
+                  <button type="submit" className="btn btn-primary">
+                    Save count
+                  </button>
+                </div>
               </form>
             </div>
 
             <div className="card">
-              <h3 className="card-title">Adjustment / Store Transfer</h3>
+              <h3 className="card-title">Damage, loss, or move to another store</h3>
+              <p className="card-sub" style={{ marginBottom: "0.75rem" }}>
+                Takes units out of stock at this store. A move adds them at the other store.
+              </p>
               <form onSubmit={submitAdjustment} className="form-grid">
                 <label>
-                  Type
+                  What happened
                   <select value={adjType} onChange={(e) => setAdjType(e.target.value as typeof adjType)}>
-                    <option value="shrinkage_damage">Shrinkage / Damage</option>
-                    <option value="transfer_out">Transfer to Another Store</option>
-                    <option value="compensating_correction">Compensating Correction</option>
+                    <option value="shrinkage_damage">Damaged or lost</option>
+                    <option value="transfer_out">Moved to another store</option>
+                    <option value="compensating_correction">Fix an earlier mistake</option>
                   </select>
                 </label>
-                <label>Product<select value={productId} onChange={(e) => setProductId(e.target.value)}>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-                <label>Units<input value={adjQty} onChange={(e) => setAdjQty(e.target.value)} required /></label>
+                <label>
+                  Product
+                  <select value={productId} onChange={(e) => setProductId(e.target.value)}>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Units
+                  <input inputMode="numeric" value={adjQty} onChange={(e) => setAdjQty(e.target.value)} required />
+                </label>
                 {adjType === "transfer_out" && (
                   <label>
-                    Destination Store
+                    To store
                     <select value={transferDestId} onChange={(e) => setTransferDestId(e.target.value)}>
-                      {locations.map((l) => <option key={l.id} value={l.id}>{l.code} · {l.name}</option>)}
+                      {locations.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {storeLabel(l)}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 )}
-                <label>Reason<input value={adjReason} onChange={(e) => setAdjReason(e.target.value)} required /></label>
-                <button type="submit" className="btn btn-primary btn-sm">Record Adjustment</button>
+                <label>
+                  Note
+                  <input value={adjReason} onChange={(e) => setAdjReason(e.target.value)} required />
+                </label>
+                <div style={{ alignSelf: "end" }}>
+                  <button type="submit" className="btn btn-primary">
+                    Save change
+                  </button>
+                </div>
               </form>
             </div>
           </div>
 
-          <div className="card">
-            <h3 className="card-title">Recent Ledger Movements ({movements.length})</h3>
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>Store</th><th>Product</th><th>Type</th><th>Change</th><th>Note</th><th>When</th></tr></thead>
-                <tbody>
-                  {movements.map((m) => (
-                    <tr key={m.id}>
-                      <td><span className="badge">{m.location.code}</span></td>
-                      <td>{m.product.name}</td>
-                      <td><code>{m.movementType}</code></td>
-                      <td className="tabular"><strong>{m.quantityDeltaEaches}</strong></td>
-                      <td>{m.note ?? ""}</td>
-                      <td className="tabular">{new Date(m.occurredAtUtc).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="card" style={{ padding: 0 }}>
+            <div className="card-header">
+              <h3 className="card-title">Stock history</h3>
             </div>
+            {movements.length === 0 ? (
+              <Empty title="No changes yet" />
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>Store</th>
+                      <th>Product</th>
+                      <th>What</th>
+                      <th className="num">Units</th>
+                      <th>Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {movements.map((m) => {
+                      const delta = Number(m.quantityDeltaEaches);
+                      return (
+                        <tr key={m.id}>
+                          <td className="small">{dateTime(m.occurredAtUtc)}</td>
+                          <td>
+                            <span className="store-tag">{m.location.code}</span>
+                          </td>
+                          <td>{m.product.name}</td>
+                          <td>{MOVEMENT_LABEL[m.movementType] ?? m.movementType.replace(/_/g, " ")}</td>
+                          <td className="num" style={{ fontWeight: 600, color: delta < 0 ? "var(--danger-text)" : undefined }}>
+                            {delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()}
+                          </td>
+                          <td className="muted">{m.note ?? ""}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -489,43 +569,78 @@ export function InventoryView({
       {subTab === "pos" && (
         <div style={{ display: "grid", gap: "1rem" }}>
           <div className="card">
-            <h3 className="card-title">Ingest Store POS Export (CSV)</h3>
-            <p style={{ margin: "0 0 0.75rem", fontSize: "0.84rem", color: "var(--muted)" }}>
-              Re-importing matching transactions never duplicates ledger stock movements. Unmatched SKUs are flagged during preview before committing.
+            <h3 className="card-title">Import sales from the register</h3>
+            <p className="card-sub" style={{ marginBottom: "0.85rem" }}>
+              Export the sales from the register as a CSV file and choose it here. You see what matched before anything changes. Importing
+              the same sales twice does not count them twice.
             </p>
-            <label className="btn btn-primary btn-sm" style={{ flexDirection: "row", color: "#ffffff", cursor: "pointer" }}>
-              <span>+ Choose POS CSV Export</span>
+            <label className="btn btn-primary btn-sm" style={{ flexDirection: "row", color: "#ffffff", cursor: "pointer", width: "fit-content" }}>
+              <span>Choose the register file</span>
               <input type="file" accept=".csv,.txt" onChange={handlePosFile} style={{ display: "none" }} />
             </label>
 
             {previewResult && (
               <div className="inline-edit-box" style={{ marginTop: "0.85rem" }}>
-                <div><strong>Matched rows:</strong> {previewResult.matchedCount} · <strong>Unmatched SKUs:</strong> {previewResult.unmatchedSkus.join(", ") || "None"}</div>
-                <div style={{ marginTop: "0.5rem" }}>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void commitPosImport()}>Commit Import Batch</button>
+                <div>
+                  <strong>{previewResult.matchedCount}</strong> row{previewResult.matchedCount === 1 ? "" : "s"} matched a product.
+                </div>
+                {previewResult.unmatchedSkus.length > 0 && (
+                  <div className="small" style={{ marginTop: "0.35rem" }}>
+                    Not found, so left out: {previewResult.unmatchedSkus.join(", ")}. Add these products first if they should count.
+                  </div>
+                )}
+                <div className="row" style={{ marginTop: "0.6rem" }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void commitPosImport()}>
+                    Add to stock
+                  </button>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPreviewResult(null)}>
+                    Cancel
+                  </button>
                 </div>
               </div>
             )}
           </div>
 
-          <div className="card">
-            <h3 className="card-title">POS Import History ({imports.length})</h3>
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>Store</th><th>File</th><th>Status</th><th>Matched / Unmatched</th><th>Committed</th></tr></thead>
-                <tbody>
-                  {imports.map((imp) => (
-                    <tr key={imp.id}>
-                      <td><span className="badge">{imp.location.code}</span></td>
-                      <td>{imp.fileName}</td>
-                      <td><span className={`badge ${imp.status === "committed" ? "badge-ok" : "badge-medium"}`}>{imp.status}</span></td>
-                      <td>{imp.summary?.matchedCount ?? 0} matched / {imp.summary?.unmatchedCount ?? 0} unmatched</td>
-                      <td className="tabular">{imp.committedAt ? new Date(imp.committedAt).toLocaleString() : "Preview only"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="card" style={{ padding: 0 }}>
+            <div className="card-header">
+              <h3 className="card-title">Past imports</h3>
             </div>
+            {imports.length === 0 ? (
+              <Empty title="No imports yet" />
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>File</th>
+                      <th>Store</th>
+                      <th className="num">Matched</th>
+                      <th className="num">Not found</th>
+                      <th>Status</th>
+                      <th>Added to stock</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {imports.map((imp) => (
+                      <tr key={imp.id}>
+                        <td style={{ fontWeight: 550 }}>{imp.fileName}</td>
+                        <td>
+                          <span className="store-tag">{imp.location.code}</span>
+                        </td>
+                        <td className="num">{imp.summary?.matchedCount ?? 0}</td>
+                        <td className="num">{imp.summary?.unmatchedCount ?? 0}</td>
+                        <td>
+                          <Badge tone={imp.status === "committed" ? "ok" : imp.status === "failed" ? "alert" : "warn"}>
+                            {imp.status === "committed" ? "Added" : imp.status === "failed" ? "Failed" : "Not added yet"}
+                          </Badge>
+                        </td>
+                        <td className="small">{imp.committedAt ? dateTime(imp.committedAt) : ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -125,13 +125,13 @@ export function InlineConfigRequestWidget({ token, moduleKey }: { token: string;
     });
     setTitle("");
     setOpen(false);
-    setSentMsg("Configuration change request sent to Founder Studio.");
+    setSentMsg("Sent. The admin sees it under Customize.");
   }
 
   return (
     <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: "0.35rem" }}>
       <button type="button" className="btn btn-sm" onClick={() => setOpen((v) => !v)}>
-        {open ? "Cancel Request" : "Request Field / Layout"}
+        {open ? "Cancel" : "Ask for a new field"}
       </button>
       {sentMsg && <span style={{ fontSize: "0.74rem", color: "var(--ok)" }}>{sentMsg}</span>}
       {open && (
@@ -139,7 +139,7 @@ export function InlineConfigRequestWidget({ token, moduleKey }: { token: string;
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Describe needed field or column..."
+            placeholder="Which field or column do you need?"
             required
           />
           <button type="submit" className="btn btn-primary btn-sm">Send</button>

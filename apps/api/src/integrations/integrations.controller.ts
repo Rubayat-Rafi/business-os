@@ -1,6 +1,6 @@
 import { Controller, Get, Inject, NotFoundException, Param, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { MockAiProviderAdapter, MockEmailIngestionAdapter, MockPosAdapter } from "@businessos/integrations";
+import { MockEmailIngestionAdapter, MockPosAdapter, createAiProviderFromEnv } from "@businessos/integrations";
 import { ERROR_CODES, PERMISSIONS } from "@businessos/shared";
 import { CurrentPrincipal, RequirePermissions, RequireTenantScope } from "../common/decorators.js";
 import type { AuthenticatedPrincipal } from "../common/auth.types.js";
@@ -13,7 +13,8 @@ import { PrismaService } from "../prisma/prisma.service.js";
 export class IntegrationsController {
   private readonly posAdapter = new MockPosAdapter();
   private readonly emailAdapter = new MockEmailIngestionAdapter();
-  private readonly aiAdapter = new MockAiProviderAdapter();
+  // The same AI setting the document reader uses, so this page reports what uploads really do.
+  private readonly aiAdapter = createAiProviderFromEnv();
 
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 

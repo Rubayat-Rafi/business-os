@@ -1,10 +1,11 @@
-import { apiRequest } from "../api.ts";
+import { ApiError, apiRequest } from "../api.ts";
 
 export type DevicePlatform = "web" | "capacitor_ios" | "capacitor_android";
 
 export interface OfflineAttendancePunch {
   clientId: string;
   locationId: string;
+  employeeId?: string;
   eventType: "clock_in" | "clock_out" | "break_start" | "break_end";
   capturedAtUtc: string;
   note?: string;
@@ -43,13 +44,16 @@ export function enqueueOfflineAttendancePunch(punch: OfflineAttendancePunch): Of
   return next;
 }
 
-export async function flushOfflineAttendancePunches(token: string): Promise<{ synced: number; remaining: number }> {
+export async function flushOfflineAttendancePunches(
+  token: string,
+): Promise<{ synced: number; remaining: number; refused: string[] }> {
   const queue = getQueuedAttendancePunches();
   if (queue.length === 0) {
-    return { synced: 0, remaining: 0 };
+    return { synced: 0, remaining: 0, refused: [] };
   }
 
   const remaining: OfflineAttendancePunch[] = [];
+  const refused: string[] = [];
   let synced = 0;
 
   for (const item of queue) {
@@ -58,14 +62,24 @@ export async function flushOfflineAttendancePunches(token: string): Promise<{ sy
         token,
         method: "POST",
         body: {
+          ...(item.employeeId ? { employeeId: item.employeeId } : {}),
           locationId: item.locationId,
           eventType: item.eventType,
+          // The time the button was pressed, not the time the phone found a signal.
+          eventTimeUtc: item.capturedAtUtc,
+          deviceSource: "web_offline",
           clientEventId: item.clientId,
         },
       });
       synced += 1;
-    } catch {
-      remaining.push(item);
+    } catch (err) {
+      // The server answered no (for example, already clocked in): sending it again cannot help.
+      // No connection, a server fault or an ended sign-in: keep it for the next try.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401) {
+        refused.push(err.message);
+      } else {
+        remaining.push(item);
+      }
     }
   }
 
@@ -74,7 +88,7 @@ export async function flushOfflineAttendancePunches(token: string): Promise<{ sy
   } catch {
     // ignore storage failure
   }
-  return { synced, remaining: remaining.length };
+  return { synced, remaining: remaining.length, refused };
 }
 
 export function cacheReadOnlyMetadata(moduleKey: string, schema: unknown): void {

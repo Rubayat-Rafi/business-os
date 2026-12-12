@@ -16,7 +16,7 @@ export function DynamicCustomFields({
   return (
     <div style={{ marginTop: "0.75rem", paddingTop: "0.75rem", borderTop: "1px dashed var(--border)" }}>
       <div style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--muted)", marginBottom: "0.5rem" }}>
-        Published Custom Fields
+        Extra fields
       </div>
       <div className="form-grid">
         {descriptors.map((d) => {
@@ -43,7 +43,7 @@ export function DynamicCustomFields({
                   value={typeof val === "string" ? val : ""}
                   onChange={(e) => onChange({ ...values, [d.key]: e.target.value })}
                 >
-                  <option value="">Select...</option>
+                  <option value="">Pick one</option>
                   {d.options.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}

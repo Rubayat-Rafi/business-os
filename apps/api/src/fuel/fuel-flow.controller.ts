@@ -94,7 +94,7 @@ export class FuelFlowController {
     return this.flow.board(principal, { locationId, from, to });
   }
 
-  @RequirePermissions(PERMISSIONS.FUEL_WRITE)
+  @RequirePermissions(PERMISSIONS.FUEL_DELIVERY_LOG)
   @Post("loads")
   logDelivery(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
     return this.flow.logDelivery(principal, parse(logDeliverySchema, body));

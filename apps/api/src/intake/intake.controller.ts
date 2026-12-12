@@ -10,18 +10,19 @@ import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import {
   createAiProviderFromEnv,
   findFields,
+  prepareUpload,
   readDocument,
   type FoundField,
   type FoundLineItem,
   type SuggestedDocumentKind,
 } from "@businessos/integrations";
-import { ERROR_CODES, PERMISSIONS } from "@businessos/shared";
+import { ERROR_CODES, PERMISSIONS, roleHasPermission } from "@businessos/shared";
 import type { Prisma } from "@prisma/client";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { AuditService } from "../common/audit.service.js";
 import type { AuthenticatedPrincipal } from "../common/auth.types.js";
-import { CurrentPrincipal, RequirePermissions, RequireTenantScope } from "../common/decorators.js";
+import { CurrentPrincipal, RequireTenantScope } from "../common/decorators.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { LocalPrivateStorageService } from "../storage/local-storage.service.js";
 
@@ -35,6 +36,8 @@ const intakeSchema = z.object({
     .enum(["auto", "fuel", "fuel_delivery", "fuel_invoice", "inventory", "bill", "license", "utility_bill", "insurance_permit", "general_document"])
     .default("auto"),
   locationId: z.string().uuid().optional(),
+  /** Keep the file and read it, with no Inbox review. Used for a ticket photo attached while logging a delivery. */
+  attachOnly: z.boolean().optional().default(false),
 });
 
 /** What the upload is filed as. The review screen lets a person change it. */
@@ -126,17 +129,34 @@ export class IntakeController {
    * Saves any PDF, photo or text file, reads it on this server (PDF text, or OCR for photos and scans),
    * and opens a review in Inbox with every value it found. Nothing is posted until a person approves.
    */
-  @RequirePermissions(PERMISSIONS.DOCUMENT_WRITE)
   @Post("pdf-extract-save")
   async extractAndSave(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
     const parsed = intakeSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
 
+    // Document access may upload anything. A person who may only log deliveries may attach a ticket photo, for one of their stores.
+    const may = (permission: (typeof PERMISSIONS)[keyof typeof PERMISSIONS]) =>
+      principal.isPlatformAdmin || Boolean(principal.role && roleHasPermission(principal.role, permission));
+    if (!may(PERMISSIONS.DOCUMENT_WRITE)) {
+      const ticketPhoto = parsed.data.attachOnly && parsed.data.targetHint === "fuel_delivery" && Boolean(parsed.data.locationId);
+      if (!may(PERMISSIONS.FUEL_DELIVERY_LOG) || !ticketPhoto) {
+        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION, message: "Your account cannot upload documents" });
+      }
+    }
+
     const orgId = principal.organizationId!;
-    const bytes = Buffer.from(parsed.data.contentBase64, "base64");
-    if (bytes.byteLength === 0) throw new BadRequestException("The file is empty");
-    if (bytes.byteLength > MAX_FILE_BYTES) throw new BadRequestException("The file is larger than 15 MB");
-    const mimeType = resolveMimeType(parsed.data.fileName, parsed.data.mimeType);
+    const rawBytes = Buffer.from(parsed.data.contentBase64, "base64");
+    if (rawBytes.byteLength === 0) throw new BadRequestException("The file is empty");
+    if (rawBytes.byteLength > MAX_FILE_BYTES) throw new BadRequestException("The file is larger than 15 MB");
+    // An iPhone (HEIC) photo is stored and read as a JPEG of the same picture. Other files are kept as uploaded.
+    const upload = await prepareUpload({
+      bytes: rawBytes,
+      mimeType: resolveMimeType(parsed.data.fileName, parsed.data.mimeType),
+      fileName: parsed.data.fileName,
+    });
+    const bytes = Buffer.from(upload.bytes);
+    const mimeType = upload.mimeType;
+    const fileName = upload.fileName;
 
     const location = parsed.data.locationId
       ? await this.prisma.location.findFirst({ where: { id: parsed.data.locationId, organizationId: orgId } })
@@ -156,7 +176,7 @@ export class IntakeController {
 
     // 1. Read the file here. No file content leaves this server in this step.
     const startedAt = Date.now();
-    const reading = await readDocument({ bytes, mimeType, fileName: parsed.data.fileName });
+    const reading = await readDocument({ bytes, mimeType, fileName });
     const found = findFields(reading.text);
     const fields: FoundField[] = [...found.fields];
     const lineItems: FoundLineItem[] = found.lineItems;
@@ -170,7 +190,7 @@ export class IntakeController {
     if (!this.aiAdapter.isMock && reading.text.trim().length > 0) {
       try {
         const ai = await this.aiAdapter.extract(
-          { organizationId: orgId, documentVersionId: "pending", mimeType, fileName: parsed.data.fileName, textContent: reading.text.slice(0, 12000) },
+          { organizationId: orgId, documentVersionId: "pending", mimeType, fileName, textContent: reading.text.slice(0, 12000) },
           { invoiceNumber: "string", bolReference: "string", invoiceDate: "date", deliveryDate: "date", dueDate: "date", expiryDate: "date", total: "decimal", vendor: "string", accountNumber: "string" },
           { schemaVersion: 2, modelTier: "fast" },
         );
@@ -190,7 +210,7 @@ export class IntakeController {
     if (parsed.data.targetHint === "fuel" && category !== "fuel_invoice") category = found.kind === "fuel_invoice" ? "fuel_invoice" : "fuel_delivery";
     if (!hinted && found.kind === "other") {
       const second = await this.aiAdapter.classify(
-        { organizationId: orgId, documentVersionId: "pending", mimeType, fileName: parsed.data.fileName, textContent: reading.text || parsed.data.fileName },
+        { organizationId: orgId, documentVersionId: "pending", mimeType, fileName, textContent: reading.text || fileName },
         1,
       );
       const map: Record<string, Category> = {
@@ -202,7 +222,7 @@ export class IntakeController {
       };
       const pick = map[second.documentType] ?? "general_document";
       // The keyword classifier files any "invoice" as fuel. Only accept fuel when fuel words are present.
-      category = pick === "fuel_delivery" && !/\b(gal|gallons?|bol|diesel|fuel|unleaded|ulsd)\b/i.test(`${parsed.data.fileName} ${reading.text}`) ? "general_document" : pick;
+      category = pick === "fuel_delivery" && !/\b(gal|gallons?|bol|diesel|fuel|unleaded|ulsd)\b/i.test(`${fileName} ${reading.text}`) ? "general_document" : pick;
     }
     if (!hinted && category === "utility_bill" && lineItems.filter((l) => l.unit && /case|cs|pk|pack|ea|each/i.test(l.unit)).length > 0) {
       category = "inventory_receipt";
@@ -225,6 +245,7 @@ export class IntakeController {
     const details = {
       kind: found.kind,
       readMethod: reading.method,
+      convertedFrom: upload.convertedFrom,
       ocrConfidence: reading.ocrConfidence,
       pages: reading.pages,
       fields,
@@ -236,7 +257,7 @@ export class IntakeController {
       organizationId: orgId,
       documentId: docId,
       versionNumber: 1,
-      fileName: parsed.data.fileName,
+      fileName,
       bytes,
     });
 
@@ -252,7 +273,7 @@ export class IntakeController {
           where: { organizationId: orgId, documentVersionId: existingVersion.id },
           orderBy: { createdAt: "desc" },
         });
-        if (existingTask) {
+        if (existingTask && !parsed.data.attachOnly) {
           const visibleDocument = await tx.document.findFirst({
             where: {
               id: existingVersion.documentId,
@@ -290,7 +311,7 @@ export class IntakeController {
             organizationId: orgId,
             uploadedByUserId: principal.userId,
             documentType: category === "inventory_receipt" ? "general_document" : category,
-            title: parsed.data.fileName,
+            title: fileName,
             issuer: field(fields, "vendor")?.slice(0, 160) ?? null,
             referenceNumber: field(fields, "invoiceNumber", "bolReference", "licenseNumber", "accountNumber")?.slice(0, 120) ?? null,
             issueDate: asDate(field(fields, "issueDate", "invoiceDate", "documentDate")),
@@ -310,7 +331,7 @@ export class IntakeController {
             documentId: doc.id,
             versionNumber: 1,
             storageKey: stored.storageKey,
-            fileName: parsed.data.fileName,
+            fileName,
             mimeType,
             sizeBytes: stored.sizeBytes,
             sha256Hash: stored.sha256Hash,
@@ -361,6 +382,24 @@ export class IntakeController {
         warnings,
         textPreview,
       };
+      const count = fields.length + lineItems.length;
+      if (parsed.data.attachOnly) {
+        return {
+          savedTargetType: "document",
+          savedTargetId: savedDocId,
+          documentId: savedDocId,
+          documentVersionId: savedVersionId,
+          resolvedCategory: category,
+          locationCode: location.code,
+          summaryMessage:
+            reading.method === "unreadable" || count === 0
+              ? `Saved "${fileName}". No values could be read from it, so type them in.`
+              : `Saved "${fileName}". Values read from it are filled in. Check them before saving.`,
+          duplicate: Boolean(existingVersion),
+          extracted: proposedData,
+        };
+      }
+
       const task = await tx.reviewTask.create({
         data: {
           organizationId: orgId,
@@ -372,7 +411,6 @@ export class IntakeController {
         },
       });
 
-      const count = fields.length + lineItems.length;
       const how =
         reading.method === "image_ocr" ? "read the photo with OCR" : reading.method === "pdf_ocr" ? "read the scanned PDF with OCR" : reading.method === "unreadable" ? "could not read text from it" : "read its text";
       return {
@@ -384,8 +422,8 @@ export class IntakeController {
         locationCode: location.code,
         summaryMessage:
           reading.method === "unreadable"
-            ? `Saved "${parsed.data.fileName}". BusinessOS ${how}. Open Inbox to type the details next to the file.`
-            : `Saved "${parsed.data.fileName}" and ${how}: ${count} value${count === 1 ? "" : "s"} found. Check them in Inbox.`,
+            ? `Saved "${fileName}". BusinessOS ${how}. Open Inbox to type the details next to the file.`
+            : `Saved "${fileName}" and ${how}: ${count} value${count === 1 ? "" : "s"} found. Check them in Inbox.`,
         duplicate: false,
         extracted: proposedData,
       };
@@ -394,12 +432,12 @@ export class IntakeController {
     await this.audit.record({
       organizationId: orgId,
       actorUserId: principal.userId,
-      action: "document_intake.review_requested",
+      action: parsed.data.attachOnly ? "document_intake.attached" : "document_intake.review_requested",
       targetType: outcome.savedTargetType,
       targetId: outcome.savedTargetId,
       correlationId: principal.correlationId,
       metadata: {
-        fileName: parsed.data.fileName,
+        fileName,
         resolvedCategory: outcome.resolvedCategory,
         readMethod: reading.method,
         fieldsFound: fields.length,

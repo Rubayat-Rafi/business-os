@@ -16,3 +16,38 @@
 - **ADR-011 (Email Forwarding Webhook Security & Parity Deduplication)**: Public forwarding webhook verifies HMAC-SHA256 signatures, strips HTML `<script>`/`<style>`/event handlers, checks tenant `allowedSenders`, and deduplicates attachments via tenant `(organizationId, sha256Hash)` identical to manual uploads.
 - **ADR-012 (Read-Only Grounded Chatbot & Founder-Only Workflow Rules)**: Chatbot rejects mutation requests and cross-tenant targets (`403 FORBIDDEN_TENANT_SCOPE`), cites exact internal record IDs, and logs `ModelUsage`. Workflow rule authoring enforces `@PlatformAdminOnly()` with allowlisted triggers/actions and `(organizationId, idempotencyKey)` execution logs.
 - **ADR-013 (Offline-First Attendance Queue & Automated DR Drill)**: `apps/web/src/platform/device.ts` buffers offline attendance punches cleanly with idempotent `clientEventId` replay; `scripts/backup-restore-drill.ts` verifies checksummed logical backups into a clean isolated PostgreSQL instance.
+
+## Redesign branch `redesign/simple-ui-fuel-first` (2026-12-12)
+
+### ADR-014 Plain screens
+
+Every screen uses store words (Today, Inbox, Fuel, Bills & Renewals, Inventory, Workforce, Connections) and hides internal codes and enum names. Forms open in a side sheet. One blue accent and the Inter font. No dashes, check marks or emoji in screen text.
+
+### ADR-015 Fuel check against the delivery-day price
+
+Each invoice line is compared with the price per gallon on the delivery date. The price comes from the delivery entry or from the day-price list. A check that a person has reviewed is never overwritten by a later recheck. Day prices from websites wait until the owner names the sites and approves a written plan.
+
+### ADR-016 Receipts as photos
+
+Uploads take PDF, JPG, PNG, WEBP, HEIC and HEIF, TIFF, BMP, GIF, text and CSV, from a file picker or the phone camera. An iPhone HEIC photo is turned into a JPEG on the server before it is read and stored. Every other file is stored exactly as uploaded. The phone's rotation tag is applied before OCR. Files are read on the server. An AI model is used only when the admin sets a key, and a person checks every value before it is saved.
+
+### ADR-017 Employees log fuel deliveries
+
+New permission `fuel:delivery:log` for owners, regional managers, store managers and employees. An employee can attach a ticket photo and log a delivery at an assigned store only. Employees cannot see invoices, checks or the fuel board. Values read from the ticket photo fill empty boxes only and never replace typed values.
+
+### ADR-018 Offline punches keep their time
+
+A punch saved on a device without signal is sent later with the time the button was pressed. The server accepts an employee-sent time up to 72 hours old and not in the future. Older punches need a manager correction. A punch the server refuses is removed from the device and reported, so it does not retry forever. The 72-hour window is a default the owner can change.
+
+### ADR-019 Timesheet scope
+
+A store manager sees timesheets only for staff assigned to the stores they can open. Before this change the list returned every timesheet in the company.
+
+### ADR-020 Honest connection status
+
+The Connections page reports the AI setting the document reader really uses. Registers and Gmail show "Practice data" until live access is set up.
+
+### ADR-021 Unsaved custom-field inputs removed
+
+The extra-field inputs on the Bills & Renewals file list and on the manual stock delivery form were shown but never saved. They are removed. Columns the admin publishes still show in the tables. Saving custom values on documents needs an API change first.
+

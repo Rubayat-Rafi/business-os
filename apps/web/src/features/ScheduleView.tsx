@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiRequest } from "../api.ts";
+import { Pencil, Plus, X } from "lucide-react";
+import { apiRequest, errorText } from "../api.ts";
+import { Empty, Sheet, shortDate } from "../components/ui.tsx";
 
 interface Shift {
   id: string;
@@ -9,13 +11,24 @@ interface Shift {
   scheduledEndUtc: string;
   notes?: string | null;
   employee: { fullName: string };
-  location: { name: string };
+  location: { name: string; code?: string };
 }
 
-function toLocalDateTimeValue(iso: string): string {
+type LocationRow = { id: string; name: string; code?: string };
+
+function toLocalInput(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function hoursBetween(a: string, b: string): string {
+  const h = (Date.parse(b) - Date.parse(a)) / 3_600_000;
+  return `${Number.isInteger(h) ? h : h.toFixed(1)} h`;
 }
 
 export function ScheduleView({
@@ -26,24 +39,24 @@ export function ScheduleView({
   canManage,
 }: {
   token: string;
-  locations: Array<{ id: string; name: string }>;
+  locations: LocationRow[];
   employees: Array<{ id: string; fullName: string }>;
   selectedLocationId: string;
   canManage: boolean;
 }) {
   const [shifts, setShifts] = useState<Shift[]>([]);
-  const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
-  const [editStart, setEditStart] = useState("");
-  const [editEnd, setEditEnd] = useState("");
-  const [editLocId, setEditLocId] = useState("");
+  const [showPast, setShowPast] = useState(false);
+  const [sheet, setSheet] = useState<null | { shift: Shift | null }>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState("");
 
   const load = useCallback(async () => {
     try {
       setShifts(await apiRequest<Shift[]>("/workforce/shifts", { token }));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
     }
   }, [token]);
 
@@ -51,160 +64,102 @@ export function ScheduleView({
     void load();
   }, [load]);
 
-  async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    setBusy(true);
+  async function cancelShift(shift: Shift) {
+    if (!window.confirm(`Cancel the shift of ${shift.employee.fullName} on ${shortDate(shift.scheduledStartUtc)}?`)) return;
+    setBusy(shift.id);
     setError("");
     try {
-      await apiRequest("/workforce/shifts", {
-        token,
-        method: "POST",
-        body: {
-          employeeId: data.get("employee"),
-          locationId: data.get("location"),
-          scheduledStartUtc: new Date(String(data.get("start"))).toISOString(),
-          scheduledEndUtc: new Date(String(data.get("end"))).toISOString(),
-        },
-      });
-      form.reset();
+      await apiRequest(`/workforce/shifts/${shift.id}/cancel`, { token, method: "POST", body: { reason: "Canceled by manager" } });
+      setMessage("Shift canceled.");
       await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+    } catch (err) {
+      setError(errorText(err));
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
 
-  async function saveEdit(id: string) {
-    setBusy(true);
-    setError("");
-    try {
-      await apiRequest(`/workforce/shifts/${id}`, {
-        token,
-        method: "PATCH",
-        body: {
-          locationId: editLocId,
-          scheduledStartUtc: new Date(editStart).toISOString(),
-          scheduledEndUtc: new Date(editEnd).toISOString(),
-          reason: "Updated shift schedule",
-        },
-      });
-      setEditingShiftId(null);
-      await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function cancelShift(id: string) {
-    setBusy(true);
-    setError("");
-    try {
-      await apiRequest(`/workforce/shifts/${id}/cancel`, {
-        token,
-        method: "POST",
-        body: { reason: "Canceled by manager" },
-      });
-      await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const visible = shifts.filter((shift) => !selectedLocationId || shift.locationId === selectedLocationId);
+  const now = Date.now();
+  const inStore = shifts.filter((s) => !selectedLocationId || s.locationId === selectedLocationId);
+  const visible = inStore
+    .filter((s) => showPast || Date.parse(s.scheduledEndUtc) >= now)
+    .sort((a, b) => (showPast ? b.scheduledStartUtc.localeCompare(a.scheduledStartUtc) : a.scheduledStartUtc.localeCompare(b.scheduledStartUtc)));
 
   return (
-    <section className="card">
-      <h3 className="card-title">Published Shift Schedule ({visible.length})</h3>
-      <p style={{ fontSize: "0.78rem", color: "var(--muted)", marginTop: "-0.35rem" }}>
-        Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone}.
-      </p>
-      {error && <div className="alert-banner error" role="alert">{error}</div>}
+    <section className="card" style={{ padding: 0 }}>
+      <div className="card-header">
+        <div>
+          <h3 className="card-title">{canManage ? "Shifts" : "My shifts"}</h3>
+          <p className="card-sub">Times are in {Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, " ")}.</p>
+        </div>
+        <div className="row">
+          <label className="row small" style={{ fontWeight: 500 }}>
+            <input type="checkbox" checked={showPast} onChange={(e) => setShowPast(e.target.checked)} style={{ width: "auto" }} />
+            Show past shifts
+          </label>
+          {canManage && (
+            <button type="button" className="btn btn-primary btn-sm" disabled={employees.length === 0} onClick={() => setSheet({ shift: null })}>
+              <Plus />
+              Add a shift
+            </button>
+          )}
+        </div>
+      </div>
 
-      {canManage && (
-        <form onSubmit={save} className="form-grid" style={{ marginBottom: "0.9rem" }}>
-          <label>
-            Employee
-            <select name="employee" required>
-              {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}
-            </select>
-          </label>
-          <label>
-            Store
-            <select name="location" required defaultValue={selectedLocationId || locations[0]?.id}>
-              {locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
-            </select>
-          </label>
-          <label>Start<input type="datetime-local" name="start" required /></label>
-          <label>End<input type="datetime-local" name="end" required /></label>
-          <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Publish Shift</button>
-        </form>
+      {(error || message) && (
+        <div style={{ padding: "0.75rem 1rem 0" }}>
+          {error && (
+            <div className="alert-banner error" role="alert" style={{ margin: 0 }}>
+              {error}
+            </div>
+          )}
+          {message && !error && (
+            <div className="alert-banner ok" role="status" style={{ margin: 0 }}>
+              {message}
+            </div>
+          )}
+        </div>
       )}
 
       {visible.length === 0 ? (
-        <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.86rem" }}>No shifts published yet.</p>
+        <Empty title={showPast ? "No shifts" : "No shifts coming up"}>{canManage ? "Add one with the button above." : "Your manager adds them here."}</Empty>
       ) : (
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Employee</th>
+                <th>Day</th>
+                <th>Time</th>
+                {canManage && <th>Person</th>}
                 <th>Store</th>
-                <th>Start</th>
-                <th>End</th>
-                {canManage && <th>Actions</th>}
+                <th className="num">Length</th>
+                {canManage && <th />}
               </tr>
             </thead>
             <tbody>
-              {visible.map((shift) => (
-                <tr key={shift.id}>
-                  <td>
-                    <strong>{shift.employee.fullName}</strong>
-                    {editingShiftId === shift.id && (
-                      <div className="inline-edit-box">
-                        <div className="form-grid">
-                          <label>
-                            Store
-                            <select value={editLocId} onChange={(e) => setEditLocId(e.target.value)}>
-                              {locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-                            </select>
-                          </label>
-                          <label>Start<input type="datetime-local" value={editStart} onChange={(e) => setEditStart(e.target.value)} /></label>
-                          <label>End<input type="datetime-local" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} /></label>
-                        </div>
-                        <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.5rem" }}>
-                          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void saveEdit(shift.id)}>Save</button>
-                          <button type="button" className="btn btn-sm" onClick={() => setEditingShiftId(null)}>Cancel</button>
-                        </div>
-                      </div>
-                    )}
+              {visible.map((s) => (
+                <tr key={s.id}>
+                  <td style={{ fontWeight: 550 }}>
+                    {new Date(s.scheduledStartUtc).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
                   </td>
-                  <td>{shift.location.name}</td>
-                  <td className="tabular">{new Date(shift.scheduledStartUtc).toLocaleString()}</td>
-                  <td className="tabular">{new Date(shift.scheduledEndUtc).toLocaleString()}</td>
+                  <td>
+                    {clock(s.scheduledStartUtc)} to {clock(s.scheduledEndUtc)}
+                  </td>
+                  {canManage && <td>{s.employee.fullName}</td>}
+                  <td>{s.location.code ? <span className="store-tag">{s.location.code}</span> : s.location.name}</td>
+                  <td className="num">{hoursBetween(s.scheduledStartUtc, s.scheduledEndUtc)}</td>
                   {canManage && (
-                    <td style={{ display: "flex", gap: "0.35rem" }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setEditingShiftId(shift.id);
-                          setEditLocId(shift.locationId);
-                          setEditStart(toLocalDateTimeValue(shift.scheduledStartUtc));
-                          setEditEnd(toLocalDateTimeValue(shift.scheduledEndUtc));
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void cancelShift(shift.id)}>
-                        Cancel Shift
-                      </button>
+                    <td className="num">
+                      <div className="row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSheet({ shift: s })}>
+                          <Pencil />
+                          Edit
+                        </button>
+                        <button type="button" className="btn btn-sm btn-ghost" disabled={busy === s.id} onClick={() => void cancelShift(s)}>
+                          <X />
+                          Cancel
+                        </button>
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -213,6 +168,140 @@ export function ScheduleView({
           </table>
         </div>
       )}
+
+      {sheet && (
+        <ShiftSheet
+          token={token}
+          shift={sheet.shift}
+          employees={employees}
+          locations={locations}
+          defaultLocationId={selectedLocationId}
+          onClose={() => setSheet(null)}
+          onSaved={(msg) => {
+            setSheet(null);
+            setMessage(msg);
+            void load();
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+function ShiftSheet({
+  token,
+  shift,
+  employees,
+  locations,
+  defaultLocationId,
+  onClose,
+  onSaved,
+}: {
+  token: string;
+  shift: Shift | null;
+  employees: Array<{ id: string; fullName: string }>;
+  locations: LocationRow[];
+  defaultLocationId: string;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [employeeId, setEmployeeId] = useState(shift?.employeeId ?? employees[0]?.id ?? "");
+  const [locationId, setLocationId] = useState(shift?.locationId ?? (defaultLocationId || locations[0]?.id || ""));
+  const [start, setStart] = useState(shift ? toLocalInput(shift.scheduledStartUtc) : "");
+  const [end, setEnd] = useState(shift ? toLocalInput(shift.scheduledEndUtc) : "");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    setError("");
+    if (!start || !end) return setError("Enter the start and the end.");
+    if (Date.parse(end) <= Date.parse(start)) return setError("The end must be after the start.");
+    setSaving(true);
+    try {
+      if (shift) {
+        await apiRequest(`/workforce/shifts/${shift.id}`, {
+          token,
+          method: "PATCH",
+          body: {
+            locationId,
+            scheduledStartUtc: new Date(start).toISOString(),
+            scheduledEndUtc: new Date(end).toISOString(),
+            reason: "Updated shift schedule",
+          },
+        });
+        onSaved("Shift changed.");
+      } else {
+        await apiRequest("/workforce/shifts", {
+          token,
+          method: "POST",
+          body: {
+            employeeId,
+            locationId,
+            scheduledStartUtc: new Date(start).toISOString(),
+            scheduledEndUtc: new Date(end).toISOString(),
+          },
+        });
+        onSaved("Shift added. The person sees it under My shifts.");
+      }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Sheet
+      title={shift ? `Change the shift of ${shift.employee.fullName}` : "Add a shift"}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void save()}>
+            {saving ? "Saving..." : "Save"}
+          </button>
+        </>
+      }
+    >
+      {error && (
+        <div role="alert" className="alert-banner error" style={{ margin: 0 }}>
+          {error}
+        </div>
+      )}
+      {!shift && (
+        <label>
+          Person
+          <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
+            {employees.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.fullName}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label>
+        Store
+        <select value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+          {locations.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.code ? `${l.code} · ${l.name}` : l.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="form-grid">
+        <label>
+          Starts
+          <input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+        </label>
+        <label>
+          Ends
+          <input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+        </label>
+      </div>
+    </Sheet>
   );
 }

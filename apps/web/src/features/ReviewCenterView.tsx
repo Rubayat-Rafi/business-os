@@ -471,8 +471,8 @@ export function ReviewCenterView({
         <div>
           <h1 className="page-title">Inbox</h1>
           <p className="page-subtitle">
-            Upload any invoice, ticket, bill, license or photo. BusinessOS reads it and shows what it found next to the file. Fix anything
-            that is wrong, then approve to save it.
+            Upload any receipt, invoice, ticket, bill or license, as a PDF or a photo. BusinessOS reads it and shows what it found next to
+            the file. Fix anything that is wrong, then approve to save it.
           </p>
         </div>
       </div>
@@ -481,8 +481,8 @@ export function ReviewCenterView({
         token={token}
         targetHint="auto"
         locationId={selectedLocationId || undefined}
-        title="Upload a file or photo"
-        subtitle="PDF, JPG, PNG, WebP, TIFF, text or CSV, up to 15 MB. Photos are read with OCR on this server."
+        title="Upload receipts, invoices, bills or photos"
+        subtitle="A PDF, a phone photo (iPhone photos too), a scan, or a text or CSV file. Up to 15 MB each, several at once. Photos are read on this server."
         onCompleted={(res) => {
           setFilter("pending_review");
           setActiveId(res.savedTargetId);

@@ -83,7 +83,7 @@ export class WorkforceController {
         ...(principal.allowedLocationIds === "ALL" ? {} : { locationId: { in: principal.allowedLocationIds } }),
         ...(principal.role === "employee" ? { employee: { userId: principal.userId } } : {}),
       },
-      include: { employee: { select: { fullName: true } }, location: { select: { name: true } } },
+      include: { employee: { select: { fullName: true } }, location: { select: { name: true, code: true } } },
       orderBy: { scheduledStartUtc: "desc" }, take: 200,
     });
   }
@@ -173,7 +173,7 @@ export class WorkforceController {
           scheduledEndUtc: nextEnd,
           ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
         },
-        include: { employee: { select: { fullName: true } }, location: { select: { name: true } } },
+        include: { employee: { select: { fullName: true } }, location: { select: { name: true, code: true } } },
       });
     });
 
@@ -361,16 +361,28 @@ export class WorkforceController {
       return { idempotentReplay: true, event: existingByClientId };
     }
 
+    // A punch saved on a phone without signal keeps the time it was made. An employee may send a
+    // time up to 72 hours old and not in the future. Older punches go through a manager correction.
+    if (parsed.data.eventTimeUtc && principal.role === "employee") {
+      const at = Date.parse(parsed.data.eventTimeUtc);
+      if (at > Date.now() + 5 * 60_000 || at < Date.now() - 72 * 3_600_000) {
+        throw new BadRequestException({
+          code: ERROR_CODES.VALIDATION_FAILED,
+          message: "This punch is too old to send. Ask your manager to add it as a correction.",
+        });
+      }
+    }
+
     let targetEmployeeId = parsed.data.employeeId;
     if (principal.role === "employee" || !targetEmployeeId) {
       const own = await this.prisma.employee.findFirst({
         where: { organizationId: orgId, userId: principal.userId },
       });
       if (!own) {
-        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION, message: "No employee profile linked" });
+        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION, message: "This sign-in is not linked to a staff profile. Ask your manager." });
       }
       if (principal.role === "employee" && targetEmployeeId && targetEmployeeId !== own.id) {
-        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION, message: "Cannot clock another employee" });
+        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION, message: "You can only clock yourself in and out." });
       }
       targetEmployeeId = own.id;
     }
@@ -381,7 +393,7 @@ export class WorkforceController {
     if (!assignment) {
       throw new ForbiddenException({
         code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE,
-        message: "Employee is not assigned to this store location",
+        message: "This person does not work at this store. Pick one of their stores.",
       });
     }
 
@@ -396,7 +408,7 @@ export class WorkforceController {
     ) {
       throw new ConflictException({
         code: ERROR_CODES.CONFLICT_DUPLICATE_KEY,
-        message: "Duplicate clock_in rejected while employee already has an open shift",
+        message: "Already clocked in. Clock out first.",
       });
     }
 
@@ -476,7 +488,12 @@ export class WorkforceController {
     }
 
     return this.prisma.timesheet.findMany({
-      where: { organizationId: orgId },
+      where: {
+        organizationId: orgId,
+        ...(principal.allowedLocationIds !== "ALL"
+          ? { employee: { assignments: { some: { locationId: { in: principal.allowedLocationIds } } } } }
+          : {}),
+      },
       include: { employee: { select: { id: true, employeeCode: true, fullName: true } } },
       orderBy: { periodStartUtc: "desc" },
     });

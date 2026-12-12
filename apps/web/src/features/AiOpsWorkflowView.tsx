@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { apiRequest } from "../api.ts";
+import { apiRequest, errorText } from "../api.ts";
+
+const TRIGGER_LABEL: Record<string, string> = {
+  "obligation.due_soon": "a bill or renewal is due soon",
+  "document.needs_review": "a file waits in Inbox",
+  "fuel.discrepancy_verified": "a fuel overcharge is confirmed",
+  "inventory.low_stock": "stock runs low",
+};
 
 interface AiMetricsResponse {
   provider: { activeName: string; isMock: boolean };
@@ -34,7 +41,7 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
   const [metrics, setMetrics] = useState<AiMetricsResponse | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowListResponse | null>(null);
   const [evalSummary, setEvalSummary] = useState<string>("");
-  const [wfName, setWfName] = useState("Due Obligations High-Priority Alert");
+  const [wfName, setWfName] = useState("Bill due soon alert");
   const [triggerType, setTriggerType] = useState("obligation.due_soon");
   const [actionType, setActionType] = useState("create_action_task");
   const [error, setError] = useState("");
@@ -50,7 +57,7 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
       setMetrics(m);
       setWorkflows(w);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -66,10 +73,10 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
         { token, method: "POST" },
       );
       setEvalSummary(
-        `Evaluated ${res.sampleCount} fixture(s) via ${res.providerName}: ${Math.round(res.overallAccuracy * 100)}% accuracy.`,
+        `Checked the reader on ${res.sampleCount} test file${res.sampleCount === 1 ? "" : "s"} with ${res.providerName}: ${Math.round(res.overallAccuracy * 100)}% of values right.`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -89,10 +96,10 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
           status: "published",
         },
       });
-      setNotice("Workflow rule created and published.");
+      setNotice("Rule saved and turned on.");
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }
 
@@ -101,9 +108,9 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
       <div className="card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
-            <h2 style={{ margin: 0 }}>AI Operations &amp; Workflow Rules (Founder Only)</h2>
+            <h1 className="page-title" style={{ margin: 0 }}>Rules and AI</h1>
             <p style={{ margin: "0.25rem 0 0", color: "var(--muted)", fontSize: "0.85rem" }}>
-              Queue depth, extraction latency/token usage, golden evaluation benchmarks, and allowlisted automation rules.
+              How the document reader is doing, and the automatic rules that create tasks and reminders. Only admins see this page.
             </p>
           </div>
           <div style={{ display: "flex", gap: "0.5rem" }}>
@@ -111,7 +118,7 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
               Refresh
             </button>
             <button type="button" className="btn btn-primary btn-sm" onClick={() => runEvaluations()}>
-              Run Evaluations
+              Test the reader
             </button>
           </div>
         </div>
@@ -123,50 +130,53 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
       {metrics && (
         <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.75rem" }}>
           <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Active AI Provider</div>
-            <strong>{metrics.provider.activeName}</strong> ({metrics.provider.isMock ? "Mock" : "Live"})
+            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>AI reader</div>
+            <strong>{metrics.provider.isMock ? "Off, local reading only" : `On, ${metrics.provider.activeName}`}</strong>
           </div>
           <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Pending Reviews</div>
-            <strong>{metrics.pendingReviewCount}</strong> (oldest {metrics.oldestPendingReviewAgeSec}s)
+            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Waiting in Inbox</div>
+            <strong>{metrics.pendingReviewCount}</strong>
+            {metrics.pendingReviewCount > 0 && <span className="small muted"> oldest {Math.round(metrics.oldestPendingReviewAgeSec / 3600)} h</span>}
           </div>
           <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Human Corrections</div>
+            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Values fixed by a person</div>
             <strong>{metrics.reviewCorrectionCount}</strong>
           </div>
           <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Model Calls / Latency</div>
-            <strong>{metrics.modelUsageSummary.totalCalls}</strong> calls · {metrics.modelUsageSummary.avgLatencyMs}ms avg
+            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>AI calls</div>
+            <strong>{metrics.modelUsageSummary.totalCalls}</strong>
+            {metrics.modelUsageSummary.totalCalls > 0 && <span className="small muted"> about {(metrics.modelUsageSummary.avgLatencyMs / 1000).toFixed(1)} s each</span>}
           </div>
         </div>
       )}
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>Author New Workflow Rule (Allowlisted Triggers &amp; Actions)</h3>
+        <h3 style={{ marginTop: 0 }}>Add a rule</h3>
+        <p className="card-sub" style={{ marginBottom: "0.75rem" }}>When something happens, BusinessOS does one fixed thing. Rules never move money.</p>
         <form onSubmit={createWorkflow} style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "end" }}>
           <label>
-            Rule Name
+            Name
             <input value={wfName} onChange={(e) => setWfName(e.target.value)} required />
           </label>
           <label>
-            Trigger
+            When
             <select value={triggerType} onChange={(e) => setTriggerType(e.target.value)}>
-              <option value="obligation.due_soon">obligation.due_soon</option>
-              <option value="document.needs_review">document.needs_review</option>
-              <option value="fuel.discrepancy_verified">fuel.discrepancy_verified</option>
-              <option value="inventory.low_stock">inventory.low_stock</option>
+              <option value="obligation.due_soon">A bill or renewal is due soon</option>
+              <option value="document.needs_review">A file waits in Inbox</option>
+              <option value="fuel.discrepancy_verified">A fuel overcharge is confirmed</option>
+              <option value="inventory.low_stock">Stock runs low</option>
             </select>
           </label>
           <label>
-            Action
+            Then
             <select value={actionType} onChange={(e) => setActionType(e.target.value)}>
-              <option value="create_action_task">create_action_task</option>
-              <option value="flag_attention">flag_attention</option>
-              <option value="schedule_reminder">schedule_reminder</option>
+              <option value="create_action_task">Make a task</option>
+              <option value="flag_attention">Show it on Today</option>
+              <option value="schedule_reminder">Set a reminder</option>
             </select>
           </label>
           <button type="submit" className="btn btn-primary btn-sm">
-            Create Rule
+            Save rule
           </button>
         </form>
 
@@ -174,7 +184,8 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
           <div style={{ marginTop: "0.75rem", display: "grid", gap: "0.35rem" }}>
             {workflows.definitions.map((wf) => (
               <div key={wf.id} style={{ fontSize: "0.85rem" }}>
-                <strong>{wf.name}</strong> · trigger <code>{wf.triggerType}</code> · status <span className="badge">{wf.status}</span>
+                <strong>{wf.name}</strong> <span className="muted">when {TRIGGER_LABEL[wf.triggerType] ?? wf.triggerType}</span>{" "}
+                <span className={`badge ${wf.status === "published" || wf.status === "active" ? "ok" : ""}`}>{wf.status === "published" || wf.status === "active" ? "On" : wf.status}</span>
               </div>
             ))}
           </div>

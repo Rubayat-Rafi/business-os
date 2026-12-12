@@ -1,49 +1,117 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiRequest } from "../api.ts";
+import { PackageCheck } from "lucide-react";
+import { apiRequest, errorText } from "../api.ts";
+import { Empty, count, shortDate } from "../components/ui.tsx";
 
 interface Receipt {
   id: string;
   referenceNumber: string;
   locationId: string;
   status: string;
+  createdAt?: string;
   lines: Array<{ id: string; receivedQuantity: string; receivedUnit: string; product: { name: string } }>;
 }
 
-export function ReceivingView({ token, selectedLocationId, onConfirmed }: {
+/** Deliveries saved from Inbox that wait for someone at the store to say the goods arrived. */
+export function ReceivingView({
+  token,
+  selectedLocationId,
+  onConfirmed,
+}: {
   token: string;
   selectedLocationId: string;
   onConfirmed: () => void;
 }) {
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     try {
       setReceipts(await apiRequest<Receipt[]>("/inventory/receipts", { token }));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
   }, [token]);
-  useEffect(() => { void load(); }, [load]);
-  async function confirm(id: string) {
-    setBusy(id);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function confirm(r: Receipt) {
+    setBusy(r.id);
     setError("");
+    setMessage("");
     try {
-      await apiRequest(`/inventory/receipts/${id}/confirm`, { token, method: "POST" });
+      await apiRequest(`/inventory/receipts/${r.id}/confirm`, { token, method: "POST" });
+      setMessage(`Delivery ${r.referenceNumber} received. Stock is updated.`);
       await load();
       onConfirmed();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(null); }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(null);
+    }
   }
-  const visible = receipts.filter((receipt) => receipt.status === "draft" && (!selectedLocationId || receipt.locationId === selectedLocationId));
-  return <section className="card">
-    <h2 className="card-title">Awaiting physical receiving</h2>
-    {error && <div role="alert" className="alert-banner error">{error}</div>}
-    {visible.length === 0 && <p>No draft receipts in the selected stores.</p>}
-    {visible.map((receipt) => <article key={receipt.id} className="card">
-      <h3>{receipt.referenceNumber}</h3>
-      <ul>{receipt.lines.map((line) => <li key={line.id}>{line.product.name} — {line.receivedQuantity} {line.receivedUnit}</li>)}</ul>
-      <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void confirm(receipt.id)}>
-        {busy === receipt.id ? "Confirming…" : "Confirm these goods were received"}
-      </button>
-    </article>)}
-  </section>;
+
+  const visible = receipts.filter((r) => r.status === "draft" && (!selectedLocationId || r.locationId === selectedLocationId));
+
+  return (
+    <section className="card" style={{ padding: 0 }}>
+      <div className="card-header">
+        <div>
+          <h3 className="card-title">Waiting to be received</h3>
+          <p className="card-sub">Check the goods against the list, then confirm. Stock goes up only after you confirm.</p>
+        </div>
+      </div>
+      {(error || message) && (
+        <div style={{ padding: "0.75rem 1.25rem 0" }}>
+          {error && (
+            <div role="alert" className="alert-banner error" style={{ margin: 0 }}>
+              {error}
+            </div>
+          )}
+          {message && !error && (
+            <div role="status" className="alert-banner ok" style={{ margin: 0 }}>
+              {message}
+            </div>
+          )}
+        </div>
+      )}
+      {visible.length === 0 ? (
+        <Empty title="Nothing waiting">Deliveries saved from Inbox show up here.</Empty>
+      ) : (
+        <div className="stack" style={{ padding: "1rem 1.25rem" }}>
+          {visible.map((r) => (
+            <div key={r.id} className="inline-edit-box" style={{ marginTop: 0 }}>
+              <div className="row between">
+                <div>
+                  <strong>Delivery {r.referenceNumber}</strong>
+                  {r.createdAt && <span className="small muted"> saved {shortDate(r.createdAt)}</span>}
+                </div>
+                <button type="button" className="btn btn-primary btn-sm" disabled={busy !== null} onClick={() => void confirm(r)}>
+                  <PackageCheck />
+                  {busy === r.id ? "Saving..." : "Goods received"}
+                </button>
+              </div>
+              <table style={{ marginTop: "0.5rem" }}>
+                <tbody>
+                  {r.lines.map((line) => (
+                    <tr key={line.id}>
+                      <td>{line.product.name}</td>
+                      <td className="num">
+                        {count(line.receivedQuantity, 2)} {line.receivedUnit}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
 }

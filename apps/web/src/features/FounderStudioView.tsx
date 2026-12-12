@@ -36,18 +36,18 @@ type StudioSection = "fields" | "form" | "table" | "dashboard" | "preview" | "re
 
 const STUDIO_ROLES: OrgRole[] = ["org_owner", "regional_manager", "store_manager", "reviewer_accountant", "employee"];
 const MODULE_OPTIONS = [
-  { key: "fuel_delivery", label: "Fuel Delivery & Audit" },
-  { key: "document", label: "Bills, Renewals & Documents" },
-  { key: "inventory_product", label: "Inventory & Products" },
-  { key: "workforce_employee", label: "Workforce & Payroll" },
+  { key: "fuel_delivery", label: "Fuel" },
+  { key: "document", label: "Bills and renewals" },
+  { key: "inventory_product", label: "Inventory" },
+  { key: "workforce_employee", label: "Workforce" },
 ];
 
 const DEFAULT_DASHBOARD_WIDGETS = [
-  { widgetKey: "bills_due", title: "Bills & Renewals Due", visible: true, order: 0 },
-  { widgetKey: "fuel_checks", title: "Fuel Price Checks", visible: true, order: 1 },
-  { widgetKey: "recovered_credit", title: "Credit Recovered", visible: true, order: 2 },
-  { widgetKey: "low_stock", title: "Low Stock Items", visible: true, order: 3 },
-  { widgetKey: "on_duty", title: "Staff On Duty", visible: true, order: 4 },
+  { widgetKey: "bills_due", title: "Bills due", visible: true, order: 0 },
+  { widgetKey: "fuel_checks", title: "Fuel checks", visible: true, order: 1 },
+  { widgetKey: "recovered_credit", title: "Credit recovered", visible: true, order: 2 },
+  { widgetKey: "low_stock", title: "Low stock", visible: true, order: 3 },
+  { widgetKey: "on_duty", title: "Working now", visible: true, order: 4 },
 ];
 
 export function FounderStudioView({ token }: { token: string }) {
@@ -70,7 +70,7 @@ export function FounderStudioView({ token }: { token: string }) {
 
   // Form layout editor state
   const [formSections, setFormSections] = useState<Array<{ title: string; fieldKeysText: string }>>([
-    { title: "General Custom Details", fieldKeysText: "" },
+    { title: "Extra details", fieldKeysText: "" },
   ]);
 
   // Table view editor state
@@ -127,7 +127,7 @@ export function FounderStudioView({ token }: { token: string }) {
       setFormSections(
         existingSections.length > 0
           ? existingSections.map((s) => ({ title: s.title, fieldKeysText: s.fieldKeys.join(", ") }))
-          : [{ title: "Custom Details", fieldKeysText: schema.fields.filter((f) => !f.isArchived).map((f) => f.stableFieldKey).join(", ") }],
+          : [{ title: "Extra details", fieldKeysText: schema.fields.filter((f) => !f.isArchived).map((f) => f.stableFieldKey).join(", ") }],
       );
 
       const rawCols = views.tableViews[0]?.columns ?? [];
@@ -216,7 +216,7 @@ export function FounderStudioView({ token }: { token: string }) {
       setNewKey("fld_");
       setNewLabel("");
       setNewRequired(false);
-      setMessage("Draft custom field created. Click Publish Drafts to make it live.");
+      setMessage("Field added as a draft. Press Publish changes to show it to users.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -228,7 +228,7 @@ export function FounderStudioView({ token }: { token: string }) {
     setMessage("");
     try {
       await apiRequest(`/fields/${field.id}`, { token, method: "PATCH", body: patch });
-      setMessage(`Updated field ${field.stableFieldKey}. Publish Drafts when ready.`);
+      setMessage(`Field ${field.stableFieldKey} changed. Press Publish changes to show it to users.`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -251,7 +251,7 @@ export function FounderStudioView({ token }: { token: string }) {
         method: "POST",
         body: { organizationId: targetOrgId || null },
       });
-      setMessage("Published active configuration version.");
+      setMessage("Published. Users see the new setup now.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -263,7 +263,7 @@ export function FounderStudioView({ token }: { token: string }) {
     setMessage("");
     try {
       await apiRequest(`/config/${versionId}/rollback`, { token, method: "POST", body: {} });
-      setMessage("Rolled back configuration version.");
+      setMessage("Went back to the earlier version.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -293,7 +293,7 @@ export function FounderStudioView({ token }: { token: string }) {
             })),
         },
       });
-      setMessage("Saved & published Form Layout sections.");
+      setMessage("Form sections saved and published.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -316,7 +316,7 @@ export function FounderStudioView({ token }: { token: string }) {
           defaultSort: sortKey ? { key: sortKey, direction: sortDir } : undefined,
         },
       });
-      setMessage("Saved & published Table View columns.");
+      setMessage("Table columns saved and published.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -338,7 +338,7 @@ export function FounderStudioView({ token }: { token: string }) {
           widgets: dashWidgets.map((w, idx) => ({ ...w, order: Number(w.order ?? idx) })),
         },
       });
-      setMessage("Saved & published Dashboard Layout.");
+      setMessage("Today tiles saved and published.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -365,11 +365,11 @@ export function FounderStudioView({ token }: { token: string }) {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Founder Studio — Live App Builder</h1>
-          <p className="page-subtitle">Configure fields, form sections, table columns, Today widgets, and role permissions.</p>
+          <h1 className="page-title">Customize</h1>
+          <p className="page-subtitle">Fields, form sections, table columns, Today tiles, and who can see each field. Changes reach users only after you publish.</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => void handlePublish()}>
-          Publish Drafts ({moduleKey})
+          Publish changes
         </button>
       </div>
 
@@ -379,7 +379,7 @@ export function FounderStudioView({ token }: { token: string }) {
       <div className="card">
         <div className="form-grid">
           <label>
-            Target Organization
+            Company
             <select value={targetOrgId} onChange={(e) => setTargetOrgId(e.target.value)}>
               {orgs.map((o) => (
                 <option key={o.id} value={o.id}>
@@ -389,11 +389,11 @@ export function FounderStudioView({ token }: { token: string }) {
             </select>
           </label>
           <label>
-            Module
+            Page
             <select value={moduleKey} onChange={(e) => setModuleKey(e.target.value)}>
               {MODULE_OPTIONS.map((m) => (
                 <option key={m.key} value={m.key}>
-                  {m.label} ({m.key})
+                  {m.label}
                 </option>
               ))}
             </select>
@@ -402,22 +402,22 @@ export function FounderStudioView({ token }: { token: string }) {
 
         <div className="tabs" style={{ marginTop: "0.75rem" }}>
           <button type="button" className={section === "fields" ? "active" : ""} onClick={() => setSection("fields")}>
-            Fields &amp; Permissions ({fields.length})
+            Fields and access ({fields.length})
           </button>
           <button type="button" className={section === "form" ? "active" : ""} onClick={() => setSection("form")}>
-            Form Sections
+            Form sections
           </button>
           <button type="button" className={section === "table" ? "active" : ""} onClick={() => setSection("table")}>
-            Table Columns
+            Table columns
           </button>
           <button type="button" className={section === "dashboard" ? "active" : ""} onClick={() => setSection("dashboard")}>
-            Today Widgets
+            Today tiles
           </button>
           <button type="button" className={section === "preview" ? "active" : ""} onClick={() => setSection("preview")}>
-            Role &amp; Store Preview
+            Preview by role
           </button>
           <button type="button" className={section === "requests" ? "active" : ""} onClick={() => setSection("requests")}>
-            Owner Requests ({requests.filter((r) => r.status === "submitted").length})
+            Requests ({requests.filter((r) => r.status === "submitted").length})
           </button>
         </div>
       </div>
@@ -425,41 +425,41 @@ export function FounderStudioView({ token }: { token: string }) {
       {section === "fields" && (
         <>
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Create Custom Field</h3>
+            <h3 style={{ marginTop: 0 }}>Add a field</h3>
             <form onSubmit={handleAddField} className="form-grid">
               <label>
                 Field Key (<code>fld_*</code>)
                 <input value={newKey} onChange={(e) => setNewKey(e.target.value)} required pattern="^fld_[a-z][a-z0-9_]{1,48}$" />
               </label>
               <label>
-                Display Label
+                Label
                 <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} required placeholder="Rack Terminal ID" />
               </label>
               <label>
                 Type
                 <select value={newType} onChange={(e) => setNewType(e.target.value)}>
                   <option value="text">Text</option>
-                  <option value="long_text">Long Text</option>
-                  <option value="decimal">Decimal</option>
-                  <option value="integer">Integer</option>
-                  <option value="currency">Currency</option>
+                  <option value="long_text">Long text</option>
+                  <option value="decimal">Number with decimals</option>
+                  <option value="integer">Whole number</option>
+                  <option value="currency">Money</option>
                   <option value="date">Date</option>
                   <option value="boolean">Yes / No</option>
-                  <option value="select">Select</option>
+                  <option value="select">Pick from a list</option>
                 </select>
               </label>
               <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", marginTop: "1.35rem" }}>
                 <input type="checkbox" checked={newRequired} onChange={(e) => setNewRequired(e.target.checked)} style={{ width: "auto" }} />
-                Required Field
+                Required
               </label>
               <button type="submit" className="btn btn-primary" style={{ alignSelf: "end" }}>
-                Save Draft Field
+                Save as draft
               </button>
             </form>
           </div>
 
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Effective Fields &amp; Role Access</h3>
+            <h3 style={{ marginTop: 0 }}>Fields and who can see them</h3>
             <div className="table-wrap">
               <table>
                 <thead>
@@ -552,7 +552,7 @@ export function FounderStudioView({ token }: { token: string }) {
                               <label><input type="checkbox" style={{ width: "auto" }} checked={permFlags.canAiAccess} onChange={(e) => setPermFlags((p) => ({ ...p, canAiAccess: e.target.checked }))} /> AI</label>
                             </div>
                             <button type="button" className="btn btn-primary btn-sm" onClick={() => void savePermissions(f)}>
-                              Apply Role Access
+                              Save access
                             </button>
                           </div>
                         )}
@@ -560,7 +560,7 @@ export function FounderStudioView({ token }: { token: string }) {
                     </tr>
                   ))}
                   {fields.length === 0 && (
-                    <tr><td colSpan={7} className="muted-cell">No custom fields defined for this module yet.</td></tr>
+                    <tr><td colSpan={7} className="muted-cell">No extra fields on this page yet.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -568,14 +568,14 @@ export function FounderStudioView({ token }: { token: string }) {
           </div>
 
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Version History &amp; Rollback</h3>
+            <h3 style={{ marginTop: 0 }}>Versions</h3>
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
                     <th>Version</th>
                     <th>Status</th>
-                    <th>Published At</th>
+                    <th>Published</th>
                     <th>Action</th>
                   </tr>
                 </thead>
@@ -587,7 +587,7 @@ export function FounderStudioView({ token }: { token: string }) {
                       <td>{v.publishedAt ? new Date(v.publishedAt).toLocaleString() : "-"}</td>
                       <td>
                         <button type="button" className="btn btn-sm" onClick={() => void handleRollback(v.id)}>
-                          Rollback
+                          Go back to this
                         </button>
                       </td>
                     </tr>
@@ -603,13 +603,13 @@ export function FounderStudioView({ token }: { token: string }) {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Form Layout Sections ({moduleKey})</h3>
           <p className="page-subtitle" style={{ marginBottom: "0.75rem" }}>
-            Group custom fields into sections shown inside module modals and edit forms.
+            Group the extra fields into sections on the edit forms.
           </p>
           <form onSubmit={saveFormLayout}>
             {formSections.map((sec, idx) => (
               <div key={idx} className="form-grid" style={{ marginBottom: "0.65rem", padding: "0.65rem", border: "1px solid var(--border)", borderRadius: "10px" }}>
                 <label>
-                  Section Title
+                  Section title
                   <input
                     value={sec.title}
                     onChange={(e) =>
@@ -633,7 +633,7 @@ export function FounderStudioView({ token }: { token: string }) {
                   style={{ alignSelf: "end" }}
                   onClick={() => setFormSections((prev) => prev.filter((_, i) => i !== idx))}
                 >
-                  Remove Section
+                  Remove section
                 </button>
               </div>
             ))}
@@ -641,12 +641,12 @@ export function FounderStudioView({ token }: { token: string }) {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setFormSections((prev) => [...prev, { title: "Additional Fields", fieldKeysText: "" }])}
+                onClick={() => setFormSections((prev) => [...prev, { title: "More details", fieldKeysText: "" }])}
               >
-                + Add Section
+                Add a section
               </button>
               <button type="submit" className="btn btn-primary btn-sm">
-                Save &amp; Publish Form Layout
+                Save and publish
               </button>
             </div>
           </form>
@@ -659,14 +659,14 @@ export function FounderStudioView({ token }: { token: string }) {
           <form onSubmit={saveTableView}>
             <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
               <label>
-                Default Sort Field
+                Sort by
                 <input value={sortKey} onChange={(e) => setSortKey(e.target.value)} placeholder="createdAt" />
               </label>
               <label>
-                Sort Direction
+                Order
                 <select value={sortDir} onChange={(e) => setSortDir(e.target.value as "asc" | "desc")}>
-                  <option value="desc">Newest / Descending</option>
-                  <option value="asc">Oldest / Ascending</option>
+                  <option value="desc">Newest first</option>
+                  <option value="asc">Oldest first</option>
                 </select>
               </label>
             </div>
@@ -675,8 +675,8 @@ export function FounderStudioView({ token }: { token: string }) {
               <table>
                 <thead>
                   <tr>
-                    <th>Column Key</th>
-                    <th>Header Label</th>
+                    <th>Column key</th>
+                    <th>Header</th>
                     <th>Order</th>
                     <th>Visible</th>
                   </tr>
@@ -731,13 +731,13 @@ export function FounderStudioView({ token }: { token: string }) {
                 type="button"
                 className="btn btn-sm"
                 onClick={() =>
-                  setTableCols((prev) => [...prev, { key: "fld_new", label: "Custom Column", visible: true, order: prev.length }])
+                  setTableCols((prev) => [...prev, { key: "fld_new", label: "New column", visible: true, order: prev.length }])
                 }
               >
-                + Add Column
+                Add a column
               </button>
               <button type="submit" className="btn btn-primary btn-sm">
-                Save &amp; Publish Table View
+                Save and publish
               </button>
             </div>
           </form>
@@ -746,12 +746,12 @@ export function FounderStudioView({ token }: { token: string }) {
 
       {section === "dashboard" && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Today Dashboard Widgets</h3>
+          <h3 style={{ marginTop: 0 }}>Tiles on Today</h3>
           <form onSubmit={saveDashboardLayout}>
             <label style={{ maxWidth: "320px", display: "block", marginBottom: "0.75rem" }}>
-              Target Role Scope (optional)
+              For which role (optional)
               <select value={dashTargetRole} onChange={(e) => setDashTargetRole(e.target.value)}>
-                <option value="">All Roles (Org Default)</option>
+                <option value="">Everyone</option>
                 {STUDIO_ROLES.map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
@@ -761,10 +761,10 @@ export function FounderStudioView({ token }: { token: string }) {
               <table>
                 <thead>
                   <tr>
-                    <th>Widget Key</th>
-                    <th>Card Title</th>
+                    <th>Tile key</th>
+                    <th>Title</th>
                     <th>Order</th>
-                    <th>Visible on Today</th>
+                    <th>Shown</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -805,7 +805,7 @@ export function FounderStudioView({ token }: { token: string }) {
               </table>
             </div>
             <button type="submit" className="btn btn-primary btn-sm">
-              Save &amp; Publish Today Widgets
+              Save and publish
             </button>
           </form>
         </div>
@@ -813,10 +813,10 @@ export function FounderStudioView({ token }: { token: string }) {
 
       {section === "preview" && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Effective Schema Preview by Role &amp; Store</h3>
+          <h3 style={{ marginTop: 0 }}>What each role sees</h3>
           <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
             <label>
-              Preview Role
+              Role
               <select value={previewRole} onChange={(e) => setPreviewRole(e.target.value as OrgRole)}>
                 {STUDIO_ROLES.map((r) => (
                   <option key={r} value={r}>{r}</option>
@@ -824,11 +824,11 @@ export function FounderStudioView({ token }: { token: string }) {
               </select>
             </label>
             <label>
-              Preview Store (optional)
+              Store (optional)
               <select value={previewLocationId} onChange={(e) => setPreviewLocationId(e.target.value)}>
-                <option value="">Organization Default (All Stores)</option>
+                <option value="">All stores</option>
                 {locations.map((l) => (
-                  <option key={l.id} value={l.id}>{l.code} — {l.name}</option>
+                  <option key={l.id} value={l.id}>{l.code} · {l.name}</option>
                 ))}
               </select>
             </label>
@@ -838,13 +838,13 @@ export function FounderStudioView({ token }: { token: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>Field Key</th>
+                  <th>Field key</th>
                   <th>Label</th>
                   <th>Required</th>
                   <th>View</th>
                   <th>Edit</th>
                   <th>Export</th>
-                  <th>AI Read</th>
+                  <th>AI reads</th>
                 </tr>
               </thead>
               <tbody>
@@ -860,7 +860,7 @@ export function FounderStudioView({ token }: { token: string }) {
                   </tr>
                 ))}
                 {previewFields.length === 0 && (
-                  <tr><td colSpan={7} className="muted-cell">No published visible fields for this role &amp; store combination.</td></tr>
+                  <tr><td colSpan={7} className="muted-cell">This role sees no extra fields at this store.</td></tr>
                 )}
               </tbody>
             </table>
@@ -870,7 +870,7 @@ export function FounderStudioView({ token }: { token: string }) {
 
       {section === "requests" && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Customer Configuration Requests</h3>
+          <h3 style={{ marginTop: 0 }}>Requests from users</h3>
           <div className="table-wrap">
             <table>
               <thead>
@@ -878,7 +878,7 @@ export function FounderStudioView({ token }: { token: string }) {
                   <th>Module</th>
                   <th>Request</th>
                   <th>Status</th>
-                  <th>Resolution Note</th>
+                  <th>Answer</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -890,7 +890,7 @@ export function FounderStudioView({ token }: { token: string }) {
                     <td><span className={`badge ${r.status === "published" || r.status === "approved" ? "badge-low" : r.status === "rejected" ? "badge-high" : "badge-medium"}`}>{r.status}</span></td>
                     <td>
                       <input
-                        placeholder={r.resolutionNote || "Founder resolution note..."}
+                        placeholder={r.resolutionNote || "Answer to the user"}
                         value={resolutionNotes[r.id] ?? ""}
                         onChange={(e) => setResolutionNotes((prev) => ({ ...prev, [r.id]: e.target.value }))}
                       />
@@ -901,7 +901,7 @@ export function FounderStudioView({ token }: { token: string }) {
                           Approve
                         </button>
                         <button type="button" className="btn btn-primary btn-sm" onClick={() => void resolveRequest(r.id, "published")}>
-                          Mark Published
+                          Mark done
                         </button>
                         <button type="button" className="btn btn-sm" onClick={() => void resolveRequest(r.id, "rejected")}>
                           Reject
@@ -911,7 +911,7 @@ export function FounderStudioView({ token }: { token: string }) {
                   </tr>
                 ))}
                 {requests.length === 0 && (
-                  <tr><td colSpan={5} className="muted-cell">No owner customization requests submitted yet.</td></tr>
+                  <tr><td colSpan={5} className="muted-cell">No requests yet.</td></tr>
                 )}
               </tbody>
             </table>

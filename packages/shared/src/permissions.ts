@@ -25,6 +25,8 @@ export const PERMISSIONS = {
   DOCUMENT_EXPORT: "document:export",
   FUEL_READ: "fuel:read",
   FUEL_WRITE: "fuel:write",
+  /** Log a fuel delivery at one's own store. Gives no access to invoices, prices paid or checks. */
+  FUEL_DELIVERY_LOG: "fuel:delivery:log",
   FUEL_DISPUTE_APPROVE: "fuel:dispute:approve",
   INVENTORY_READ: "inventory:read",
   INVENTORY_WRITE: "inventory:write",
@@ -50,6 +52,7 @@ const ROLE_PERMISSION_MAP: Record<OrgRole, readonly Permission[]> = {
     PERMISSIONS.DOCUMENT_EXPORT,
     PERMISSIONS.FUEL_READ,
     PERMISSIONS.FUEL_WRITE,
+    PERMISSIONS.FUEL_DELIVERY_LOG,
     PERMISSIONS.FUEL_DISPUTE_APPROVE,
     PERMISSIONS.INVENTORY_READ,
     PERMISSIONS.INVENTORY_WRITE,
@@ -67,6 +70,7 @@ const ROLE_PERMISSION_MAP: Record<OrgRole, readonly Permission[]> = {
     PERMISSIONS.DOCUMENT_EXPORT,
     PERMISSIONS.FUEL_READ,
     PERMISSIONS.FUEL_WRITE,
+    PERMISSIONS.FUEL_DELIVERY_LOG,
     PERMISSIONS.INVENTORY_READ,
     PERMISSIONS.INVENTORY_WRITE,
     PERMISSIONS.WORKFORCE_READ_SELF,
@@ -80,6 +84,7 @@ const ROLE_PERMISSION_MAP: Record<OrgRole, readonly Permission[]> = {
     PERMISSIONS.DOCUMENT_WRITE,
     PERMISSIONS.FUEL_READ,
     PERMISSIONS.FUEL_WRITE,
+    PERMISSIONS.FUEL_DELIVERY_LOG,
     PERMISSIONS.INVENTORY_READ,
     PERMISSIONS.INVENTORY_WRITE,
     PERMISSIONS.WORKFORCE_READ_SELF,
@@ -96,6 +101,7 @@ const ROLE_PERMISSION_MAP: Record<OrgRole, readonly Permission[]> = {
   employee: [
     PERMISSIONS.ORG_READ,
     PERMISSIONS.WORKFORCE_READ_SELF,
+    PERMISSIONS.FUEL_DELIVERY_LOG,
   ],
   connector_service: [
     PERMISSIONS.INGEST_PUSH,

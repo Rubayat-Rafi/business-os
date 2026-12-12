@@ -133,6 +133,50 @@ async function prepareImage(bytes: Uint8Array): Promise<Uint8Array> {
   }
 }
 
+function isHeic(mime: string, name: string): boolean {
+  return mime.includes("heic") || mime.includes("heif") || /\.hei[cf]$/.test(name);
+}
+
+/** iPhone photos are HEIC. They are turned into a JPEG so they can be read and shown in any browser. */
+export async function heicToJpeg(bytes: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const { default: decode } = await import("heic-decode");
+    const image = await decode({ buffer: Buffer.from(bytes) });
+    const { createCanvas } = await import("@napi-rs/canvas");
+    const canvas = createCanvas(image.width, image.height);
+    const ctx = canvas.getContext("2d");
+    const pixels = ctx.createImageData(image.width, image.height);
+    pixels.data.set(image.data);
+    ctx.putImageData(pixels, 0, 0);
+    return canvas.toBuffer("image/jpeg", 90);
+  } catch {
+    return null;
+  }
+}
+
+export interface PreparedUpload {
+  bytes: Uint8Array;
+  mimeType: string;
+  fileName: string;
+  convertedFrom: string | null;
+}
+
+/**
+ * The file as it is stored. A HEIC photo is kept as a JPEG of the same picture, so every browser can show it.
+ * Every other file is stored exactly as uploaded.
+ */
+export async function prepareUpload(input: { bytes: Uint8Array; mimeType: string; fileName: string }): Promise<PreparedUpload> {
+  const mime = input.mimeType.toLowerCase();
+  if (isHeic(mime, input.fileName.toLowerCase())) {
+    const jpeg = await heicToJpeg(input.bytes);
+    if (jpeg) {
+      const base = input.fileName.replace(/\.hei[cf]$/i, "");
+      return { bytes: jpeg, mimeType: "image/jpeg", fileName: `${base}.jpg`, convertedFrom: mime.includes("heif") ? "image/heif" : "image/heic" };
+    }
+  }
+  return { bytes: input.bytes, mimeType: input.mimeType, fileName: input.fileName, convertedFrom: null };
+}
+
 function lowConfidenceWarning(confidence: number | null): string[] {
   if (confidence === null || confidence >= 70) return [];
   return ["Parts of this picture were hard to read. Check each value against the picture, or retake it straight on in good light."];
@@ -143,17 +187,22 @@ export async function readDocument(input: ReadDocumentInput): Promise<DocumentRe
   const name = input.fileName.toLowerCase();
   const maxOcrPages = input.maxOcrPages ?? 3;
 
-  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif|tiff?)$/.test(name)) {
-    if (mime.includes("heic") || mime.includes("heif") || /\.hei[cf]$/.test(name)) {
-      return {
-        method: "unreadable",
-        text: "",
-        pages: 1,
-        ocrConfidence: null,
-        warnings: ["HEIC photos cannot be read here yet. Upload a JPG or PNG, or use the camera button, and the text will be read."],
-      };
+  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif|tiff?|hei[cf])$/.test(name)) {
+    let bytes = input.bytes;
+    if (isHeic(mime, name)) {
+      const jpeg = await heicToJpeg(input.bytes);
+      if (!jpeg) {
+        return {
+          method: "unreadable",
+          text: "",
+          pages: 1,
+          ocrConfidence: null,
+          warnings: ["This HEIC photo could not be opened. Send it again as a JPG or PNG, or type the values next to it."],
+        };
+      }
+      bytes = jpeg;
     }
-    const prepared = await prepareImage(input.bytes);
+    const prepared = await prepareImage(bytes);
     const { text, confidence } = await ocrImages([prepared]);
     return {
       method: letterCount(text) > 0 ? "image_ocr" : "unreadable",

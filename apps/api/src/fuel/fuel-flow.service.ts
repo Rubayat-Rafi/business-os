@@ -328,6 +328,11 @@ export class FuelFlowService {
       seen.add(l.grade.toLowerCase());
     }
 
+    if (input.sourceDocumentId) {
+      const doc = await this.prisma.document.findFirst({ where: { id: input.sourceDocumentId, organizationId: orgId }, select: { id: true } });
+      if (!doc) throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: "The ticket photo was not found. Attach it again." });
+    }
+
     const day = businessDate(deliveredAt, loc.timezone);
     let ticket = input.ticket?.trim().slice(0, 80) || "";
     if (!ticket) {
@@ -1061,6 +1066,7 @@ export class FuelFlowService {
       {
         key: string;
         ticket: string | null;
+        ticketDocumentId: string | null;
         location: { id: string; code: string; name: string };
         supplier: { id: string; name: string } | null;
         deliveredAt: string | null;
@@ -1079,12 +1085,15 @@ export class FuelFlowService {
       const load = loads.get(key) ?? {
         key,
         ticket: d.bolReference,
+        ticketDocumentId: null as string | null,
         location: { id: d.location.id, code: d.location.code, name: d.location.name },
         supplier: d.supplier,
         deliveredAt: d.deliveryTimestamp.toISOString(),
         deliveryDate: businessDate(d.deliveryTimestamp, d.location.timezone),
         lines: [],
       };
+      const photo = evidenceOf(d.customFields).sourceDocumentId;
+      if (!load.ticketDocumentId && typeof photo === "string") load.ticketDocumentId = photo;
       load.lines.push(line);
       loads.set(key, load);
     }
@@ -1122,6 +1131,7 @@ export class FuelFlowService {
       const load = loads.get(key) ?? {
         key,
         ticket: typeof custom.ticket === "string" ? custom.ticket : null,
+        ticketDocumentId: null,
         location: il.invoice.location,
         supplier: il.invoice.supplier,
         deliveredAt: null,
