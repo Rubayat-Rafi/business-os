@@ -1,0 +1,71 @@
+name: BusinessOS CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: businessos
+          POSTGRES_PASSWORD: businessos_dev
+          POSTGRES_DB: businessos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://businessos:businessos_dev@localhost:5432/businessos?schema=public
+      AUTH_TOKEN_SECRET: ci-only-secret-at-least-32-characters-long
+      STORAGE_SIGNING_SECRET: ci-only-storage-secret-32-chars-long
+      STORAGE_DRIVER: local
+      LOCAL_STORAGE_ROOT: /tmp/businessos-ci-storage
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Generate Prisma client
+        run: pnpm db:generate
+
+      - name: Run database migrations and seed
+        run: |
+          pnpm db:migrate
+          pnpm db:seed
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Build all packages and apps
+        run: pnpm build

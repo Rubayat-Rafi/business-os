@@ -1,0 +1,18 @@
+{
+  "isSynthetic": true,
+  "provider": "mock-pos-passport-fixture",
+  "externalLocationId": "EXT-STORE-01",
+  "transactions": [
+    {
+      "providerTransactionId": "SYNTH-TX-0001",
+      "lineId": "1",
+      "externalProductId": "POS-SKU-1001",
+      "eventTimeUtc": "2026-12-11T15:00:00.000Z",
+      "quantity": "2.0000",
+      "unit": "each",
+      "transactionType": "sale",
+      "netAmount": "4.9800",
+      "currency": "USD"
+    }
+  ]
+}

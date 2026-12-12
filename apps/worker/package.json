@@ -1,0 +1,23 @@
+{
+  "name": "@businessos/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@businessos/business-rules": "workspace:*",
+    "@businessos/integrations": "workspace:*",
+    "@businessos/shared": "workspace:*",
+    "@prisma/client": "6.19.3",
+    "bullmq": "^5.49.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
