@@ -1,11 +1,14 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import type { INestApplication } from "@nestjs/common";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { AppModule } from "./app.module.js";
 
 export async function createConfiguredApp(): Promise<INestApplication> {
-  const app = await NestFactory.create(AppModule, { logger: ["error", "warn", "log"] });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ["error", "warn", "log"] });
+  // Uploads arrive as base64 JSON. A 15 MB file is about 20 MB of base64; the default limit is 100 KB.
+  app.useBodyParser("json", { limit: "25mb" });
   app.setGlobalPrefix("api/v1");
   app.enableCors({
     origin: process.env.WEB_ORIGIN ?? "http://localhost:5173",

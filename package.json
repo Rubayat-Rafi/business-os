@@ -21,7 +21,9 @@
     "db:migrate": "prisma migrate deploy --schema=prisma/schema.prisma",
     "db:migrate:dev": "prisma migrate dev --schema=prisma/schema.prisma",
     "db:seed": "tsx prisma/seed.ts",
-    "local:setup": "tsx scripts/local-db-setup.ts"
+    "local:setup": "tsx scripts/local-db-setup.ts",
+    "dev:preview": "tsx --tsconfig tsconfig.base.json scripts/dev-preview.ts",
+    "db:bootstrap": "tsx scripts/bootstrap.ts"
   },
   "dependencies": {
     "@prisma/client": "6.19.3"

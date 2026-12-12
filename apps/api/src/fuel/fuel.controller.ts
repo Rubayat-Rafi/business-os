@@ -34,7 +34,13 @@ const createFuelDeliverySchema = z.object({
 });
 
 const updateFuelDeliverySchema = z.object({
-  customFields: z.record(z.unknown()),
+  bolReference: z.string().min(2).max(80).optional(),
+  fuelGrade: z.string().min(2).max(40).optional(),
+  quantityGallons: z.string().regex(/^\d+(?:\.\d{1,4})?$/).optional(),
+  quotedUnitPrice: z.string().regex(/^\d+(?:\.\d{1,4})?$/).nullable().optional(),
+  customFields: z.record(z.unknown()).default({}),
+  expectedUpdatedAt: z.string().datetime().optional(),
+  reason: z.string().max(300).optional(),
 });
 
 @ApiTags("Fuel Deliveries (Metadata Slice)")
@@ -105,12 +111,18 @@ export class FuelController {
     }
 
     const duplicate = await this.prisma.fuelDelivery.findUnique({
-      where: { organizationId_bolReference: { organizationId: orgId, bolReference: parsed.data.bolReference } },
+      where: {
+        organizationId_bolReference_fuelGrade: {
+          organizationId: orgId,
+          bolReference: parsed.data.bolReference,
+          fuelGrade: parsed.data.fuelGrade,
+        },
+      },
     });
     if (duplicate) {
       throw new ConflictException({
         code: ERROR_CODES.CONFLICT_DUPLICATE_KEY,
-        message: `Fuel delivery BOL "${parsed.data.bolReference}" already exists in this organization`,
+        message: `Ticket "${parsed.data.bolReference}" already has a ${parsed.data.fuelGrade} delivery`,
       });
     }
 
@@ -189,6 +201,12 @@ export class FuelController {
     if (principal.allowedLocationIds !== "ALL" && !principal.allowedLocationIds.includes(existing.locationId)) {
       throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Location denied" });
     }
+    if (parsed.data.expectedUpdatedAt && new Date(parsed.data.expectedUpdatedAt).getTime() !== existing.updatedAt.getTime()) {
+      throw new ConflictException({
+        code: ERROR_CODES.CONFLICT_VERSION_MISMATCH,
+        message: "Delivery was updated by another user. Refresh before saving.",
+      });
+    }
 
     const effective = await this.metadata.getEffectiveSchema({
       moduleKey: "fuel_delivery",
@@ -213,9 +231,23 @@ export class FuelController {
     const updated = await this.prisma.fuelDelivery.update({
       where: { id: existing.id },
       data: {
+        ...(parsed.data.bolReference !== undefined ? { bolReference: parsed.data.bolReference } : {}),
+        ...(parsed.data.fuelGrade !== undefined ? { fuelGrade: parsed.data.fuelGrade } : {}),
+        ...(parsed.data.quantityGallons !== undefined ? { quantityGallons: parsed.data.quantityGallons } : {}),
+        ...(parsed.data.quotedUnitPrice !== undefined ? { quotedUnitPrice: parsed.data.quotedUnitPrice } : {}),
         customFields: validation.normalized as Prisma.InputJsonValue,
         configVersionUsed: effective.activeConfigVersion,
       },
+    });
+
+    await this.audit.record({
+      organizationId: orgId,
+      actorUserId: principal.userId,
+      action: "fuel.delivery.updated",
+      targetType: "fuel_delivery",
+      targetId: updated.id,
+      correlationId: principal.correlationId,
+      metadata: { reason: parsed.data.reason ?? null },
     });
 
     return {

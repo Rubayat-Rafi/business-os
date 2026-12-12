@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
@@ -38,6 +39,47 @@ const createConfigRequestSchema = z.object({
 const reviewConfigRequestSchema = z.object({
   status: z.enum(["under_review", "approved", "rejected", "published"]),
   resolutionNote: z.string().max(500).optional(),
+});
+
+const upsertTableViewSchema = z.object({
+  organizationId: z.string().uuid().nullable().optional(),
+  moduleKey: z.string().min(2).max(64),
+  name: z.string().min(1).max(120),
+  columns: z.array(
+    z.object({
+      key: z.string().min(1),
+      label: z.string().min(1),
+      visible: z.boolean().default(true),
+      order: z.number().int().min(0),
+    }),
+  ),
+  defaultSort: z.object({ key: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
+});
+
+const upsertFormLayoutSchema = z.object({
+  organizationId: z.string().uuid().nullable().optional(),
+  moduleKey: z.string().min(2).max(64),
+  name: z.string().min(1).max(120),
+  sections: z.array(
+    z.object({
+      title: z.string().min(1),
+      fieldKeys: z.array(z.string()),
+    }),
+  ),
+});
+
+const upsertDashboardLayoutSchema = z.object({
+  organizationId: z.string().uuid().nullable().optional(),
+  targetRole: z.enum(["org_owner", "regional_manager", "store_manager", "reviewer_accountant", "employee"]).nullable().optional(),
+  name: z.string().min(1).max(120),
+  widgets: z.array(
+    z.object({
+      widgetKey: z.string().min(1),
+      title: z.string().min(1),
+      visible: z.boolean().default(true),
+      order: z.number().int().min(0),
+    }),
+  ),
 });
 
 @ApiTags("Metadata Configuration Engine (Founder-Controlled)")
@@ -191,6 +233,150 @@ export class MetadataController {
         status: parsed.data.status,
         reviewedByUserId: principal.userId,
         resolutionNote: parsed.data.resolutionNote ?? null,
+      },
+    });
+  }
+
+  @Get("views")
+  async getPublishedViews(
+    @CurrentPrincipal() principal: AuthenticatedPrincipal,
+    @Query("moduleKey") moduleKey?: string,
+    @Query("organizationId") queryOrgId?: string,
+  ) {
+    const effectiveOrgId = principal.isPlatformAdmin && queryOrgId ? queryOrgId : principal.organizationId;
+    const scopeOr: Prisma.TableViewWhereInput[] = [{ organizationId: null }];
+    if (effectiveOrgId) scopeOr.push({ organizationId: effectiveOrgId });
+
+    const [tableViews, formLayouts, dashboardLayouts] = await Promise.all([
+      this.prisma.tableView.findMany({
+        where: {
+          ...(moduleKey ? { moduleKey } : {}),
+          OR: scopeOr,
+          status: "published",
+        },
+        orderBy: { version: "desc" },
+      }),
+      this.prisma.formLayout.findMany({
+        where: {
+          ...(moduleKey ? { moduleKey } : {}),
+          OR: scopeOr as Prisma.FormLayoutWhereInput[],
+          status: "published",
+        },
+        orderBy: { version: "desc" },
+      }),
+      this.prisma.dashboardLayout.findMany({
+        where: {
+          OR: scopeOr as Prisma.DashboardLayoutWhereInput[],
+          status: "published",
+        },
+        orderBy: { version: "desc" },
+      }),
+    ]);
+
+    return { tableViews, formLayouts, dashboardLayouts };
+  }
+
+  @PlatformAdminOnly()
+  @Put("views/table")
+  async upsertTableView(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
+    const parsed = upsertTableViewSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    const orgId = parsed.data.organizationId ?? null;
+    const existing = await this.prisma.tableView.findFirst({
+      where: { moduleKey: parsed.data.moduleKey, organizationId: orgId, name: parsed.data.name },
+    });
+    if (existing) {
+      return this.prisma.tableView.update({
+        where: { id: existing.id },
+        data: {
+          columns: parsed.data.columns as Prisma.InputJsonValue,
+          defaultSort: (parsed.data.defaultSort ?? undefined) as Prisma.InputJsonValue | undefined,
+          status: "published",
+          version: existing.version + 1,
+        },
+      });
+    }
+    return this.prisma.tableView.create({
+      data: {
+        scopeType: orgId ? "organization" : "platform",
+        organizationId: orgId,
+        moduleKey: parsed.data.moduleKey,
+        name: parsed.data.name,
+        columns: parsed.data.columns as Prisma.InputJsonValue,
+        defaultSort: (parsed.data.defaultSort ?? undefined) as Prisma.InputJsonValue | undefined,
+        status: "published",
+        version: 1,
+        createdByUserId: principal.userId,
+      },
+    });
+  }
+
+  @PlatformAdminOnly()
+  @Put("views/form")
+  async upsertFormLayout(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
+    const parsed = upsertFormLayoutSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    const orgId = parsed.data.organizationId ?? null;
+    const existing = await this.prisma.formLayout.findFirst({
+      where: { moduleKey: parsed.data.moduleKey, organizationId: orgId, name: parsed.data.name },
+    });
+    if (existing) {
+      return this.prisma.formLayout.update({
+        where: { id: existing.id },
+        data: {
+          sections: parsed.data.sections as Prisma.InputJsonValue,
+          status: "published",
+          version: existing.version + 1,
+        },
+      });
+    }
+    return this.prisma.formLayout.create({
+      data: {
+        scopeType: orgId ? "organization" : "platform",
+        organizationId: orgId,
+        moduleKey: parsed.data.moduleKey,
+        name: parsed.data.name,
+        sections: parsed.data.sections as Prisma.InputJsonValue,
+        status: "published",
+        version: 1,
+        createdByUserId: principal.userId,
+      },
+    });
+  }
+
+  @PlatformAdminOnly()
+  @Put("dashboard/layout")
+  async upsertDashboardLayout(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
+    const parsed = upsertDashboardLayoutSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    const orgId = parsed.data.organizationId ?? null;
+    const existing = await this.prisma.dashboardLayout.findFirst({
+      where: {
+        organizationId: orgId,
+        targetRole: parsed.data.targetRole ?? null,
+        name: parsed.data.name,
+      },
+    });
+    if (existing) {
+      return this.prisma.dashboardLayout.update({
+        where: { id: existing.id },
+        data: {
+          widgets: parsed.data.widgets as Prisma.InputJsonValue,
+          status: "published",
+          version: existing.version + 1,
+        },
+      });
+    }
+    return this.prisma.dashboardLayout.create({
+      data: {
+        scopeType: parsed.data.targetRole ? "role" : orgId ? "organization" : "platform",
+        organizationId: orgId,
+        targetRole: parsed.data.targetRole ?? null,
+        name: parsed.data.name,
+        widgets: parsed.data.widgets as Prisma.InputJsonValue,
+        status: "published",
+        version: 1,
+        createdByUserId: principal.userId,
       },
     });
   }

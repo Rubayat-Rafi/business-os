@@ -7,8 +7,9 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "default": "./dist/index.js"
     }
   },
   "scripts": {
@@ -17,7 +18,12 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "@businessos/shared": "workspace:*"
+    "@businessos/business-rules": "workspace:*",
+    "@businessos/shared": "workspace:*",
+    "@napi-rs/canvas": "^1.2.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^7.0.0",
+    "unpdf": "^3.0.0"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

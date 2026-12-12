@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { EffectiveFieldDefinition } from "@businessos/shared";
 import {
+  aggregateWorkforceMinutes,
+  buildReminderSchedule,
   computeFuelVariance,
+  computeInventoryBalance,
+  computeReorderSuggestion,
+  convertToBaseEaches,
+  evaluateTwoStageFuelAudit,
   filterReadableCustomFields,
   validateCustomFieldPayload,
 } from "./index.js";
@@ -105,5 +111,96 @@ describe("custom field validation and field-level permissions", () => {
     expect(filterReadableCustomFields(sampleFields, stored, "export")).toEqual({
       fld_truck_number: "TR-104",
     });
+  });
+});
+
+describe("evaluateTwoStageFuelAudit", () => {
+  it("flags quote variance in Stage 1 and avoids double counting in Stage 2", () => {
+    const stage1 = evaluateTwoStageFuelAudit({
+      deliveredQuantity: "2000",
+      contractExpectedPrice: "2.50",
+      quotedUnitPrice: "2.55",
+      invoicedQuantity: null,
+      invoicedUnitPrice: null,
+    });
+    expect(stage1.status).toBe("flagged_unverified");
+    expect(stage1.quoteVarianceAmount).toBe("100.0000");
+
+    const stage2 = evaluateTwoStageFuelAudit({
+      deliveredQuantity: "2000",
+      contractExpectedPrice: "2.50",
+      quotedUnitPrice: "2.55",
+      invoicedQuantity: "2000",
+      invoicedUnitPrice: "2.60",
+    });
+    expect(stage2.status).toBe("discrepancy_verified");
+    expect(stage2.quoteVarianceAmount).toBe("100.0000");
+    expect(stage2.priceVarianceAmount).toBe("200.0000");
+    expect(stage2.verifiedDiscrepancyAmount).toBe("200.0000");
+  });
+
+  it("handles missing price/delivery safely without inventing discrepancy", () => {
+    const noPrice = evaluateTwoStageFuelAudit({
+      deliveredQuantity: "2000",
+      contractExpectedPrice: null,
+      quotedUnitPrice: null,
+      invoicedQuantity: null,
+      invoicedUnitPrice: null,
+    });
+    expect(noPrice.status).toBe("awaiting_price");
+
+    const noDelivery = evaluateTwoStageFuelAudit({
+      deliveredQuantity: null,
+      contractExpectedPrice: "2.50",
+      quotedUnitPrice: null,
+      invoicedQuantity: "2000",
+      invoicedUnitPrice: "2.60",
+    });
+    expect(noDelivery.status).toBe("awaiting_delivery");
+    expect(noDelivery.verifiedDiscrepancyAmount).toBe("0.0000");
+  });
+});
+
+describe("obligations, inventory, and workforce rules", () => {
+  it("builds deduplicated reminder schedules and never invents deadlines for missing dates", () => {
+    expect(buildReminderSchedule({ obligationId: "ob-1", targetDateUtc: null, offsetsDays: [30, 7] })).toEqual([]);
+    const schedule = buildReminderSchedule({
+      obligationId: "ob-1",
+      targetDateUtc: new Date("2027-03-01T00:00:00.000Z"),
+      offsetsDays: [30, 7],
+    });
+    expect(schedule).toHaveLength(2);
+    expect(schedule[0]!.dedupeKey).toBe("ob-1:2027-03-01:30:in_app");
+  });
+
+  it("converts cases to eaches and computes inventory balance & reorder suggestions", () => {
+    const eaches = convertToBaseEaches("10", 24);
+    expect(eaches).toBe("240.0000");
+    const balance = computeInventoryBalance(["240.0000", "-45.0000", "5.0000"]);
+    expect(balance).toBe("200.0000");
+    const reorder = computeReorderSuggestion({
+      onHandEaches: "18.0000",
+      minThresholdEaches: "24.0000",
+      targetStockEaches: "96.0000",
+    });
+    expect(reorder.shouldReorder).toBe(true);
+    expect(reorder.suggestedOrderEaches).toBe("78.0000");
+  });
+
+  it("calculates overnight shifts with breaks and flags missed checkouts", () => {
+    const overnight = aggregateWorkforceMinutes([
+      { id: "1", eventType: "clock_in", eventTimeUtc: new Date("2026-12-10T22:00:00.000Z") },
+      { id: "2", eventType: "break_start", eventTimeUtc: new Date("2026-12-11T02:00:00.000Z") },
+      { id: "3", eventType: "break_end", eventTimeUtc: new Date("2026-12-11T02:30:00.000Z") },
+      { id: "4", eventType: "clock_out", eventTimeUtc: new Date("2026-12-11T06:00:00.000Z") },
+    ]);
+    expect(overnight.workedMinutes).toBe(450);
+    expect(overnight.breakMinutes).toBe(30);
+    expect(overnight.hasMissedCheckout).toBe(false);
+
+    const missed = aggregateWorkforceMinutes([
+      { id: "1", eventType: "clock_in", eventTimeUtc: new Date("2026-12-11T08:00:00.000Z") },
+    ]);
+    expect(missed.hasMissedCheckout).toBe(true);
   });
 });

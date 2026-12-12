@@ -235,6 +235,11 @@ export class MetadataService {
           : undefined,
       },
       include: { fieldPermissions: true },
+    }).catch((error: unknown) => {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+        throw new ConflictException({ code: ERROR_CODES.CONFLICT_DUPLICATE_KEY, message: "A field with this key already exists in this scope" });
+      }
+      throw error;
     });
 
     await this.audit.record({
@@ -327,6 +332,7 @@ export class MetadataService {
     }
 
     const publishedVersion = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "ModuleDefinition" WHERE "moduleKey" = ${moduleKey} FOR UPDATE`;
       await tx.fieldDefinition.updateMany({
         where: {
           moduleKey,
@@ -437,6 +443,7 @@ export class MetadataService {
     };
 
     const restoredVersion = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "ModuleDefinition" WHERE "moduleKey" = ${target.moduleKey} FOR UPDATE`;
       const snapshotKeys = new Set(snapshot.fields.map((f) => f.stableFieldKey));
       const existingFields = await tx.fieldDefinition.findMany({
         where: { moduleKey: target.moduleKey, organizationId: target.organizationId },

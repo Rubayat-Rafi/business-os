@@ -1,3 +1,4 @@
+import { ensureCoreModules } from "./core-modules.js";
 import crypto from "node:crypto";
 import { PrismaClient, OrgRole, InventoryAuthorityMode, ConfigStatus, ConfigScopeType } from "@prisma/client";
 
@@ -8,8 +9,9 @@ function hashPassword(password: string): string {
 }
 
 export async function runSeed(prisma: PrismaClient): Promise<void> {
-  const storeCountRaw = Number(process.env.SEED_SYNTHETIC_STORE_COUNT ?? "4");
-  const summitStoreCount = Number.isFinite(storeCountRaw) && storeCountRaw >= 1 ? Math.floor(storeCountRaw) : 4;
+  if (process.env.NODE_ENV === "production") throw new Error("Synthetic seed requires a development or test environment");
+  const storeCountRaw = Number(process.env.SEED_SYNTHETIC_STORE_COUNT ?? "10");
+  const summitStoreCount = Number.isFinite(storeCountRaw) && storeCountRaw >= 1 ? Math.floor(storeCountRaw) : 10;
 
   const defaultDevPasswordHash = hashPassword("BusinessOS-Dev-2026!");
 
@@ -26,45 +28,45 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
   });
 
   const summitOwner = await prisma.user.upsert({
-    where: { email: "owner@summit-synth.local" },
-    update: { displayName: "Summit Synthetic Owner" },
+    where: { email: "owner@starmike-synth.local" },
+    update: { displayName: "Mike (Star Mike Owner)" },
     create: {
-      email: "owner@summit-synth.local",
+      email: "owner@starmike-synth.local",
       passwordHash: defaultDevPasswordHash,
-      displayName: "Summit Synthetic Owner",
+      displayName: "Mike (Star Mike Owner)",
       isPlatformAdmin: false,
     },
   });
 
   const summitManager = await prisma.user.upsert({
-    where: { email: "manager@summit-synth.local" },
-    update: { displayName: "Summit Store Manager (Stores 1-2)" },
+    where: { email: "manager@starmike-synth.local" },
+    update: { displayName: "Star Mike Manager (Stores 1-2)" },
     create: {
-      email: "manager@summit-synth.local",
+      email: "manager@starmike-synth.local",
       passwordHash: defaultDevPasswordHash,
-      displayName: "Summit Store Manager (Stores 1-2)",
+      displayName: "Star Mike Manager (Stores 1-2)",
       isPlatformAdmin: false,
     },
   });
 
   const summitAccountant = await prisma.user.upsert({
-    where: { email: "accountant@summit-synth.local" },
-    update: { displayName: "Summit Reviewer / Accountant" },
+    where: { email: "accountant@starmike-synth.local" },
+    update: { displayName: "Star Mike Controller" },
     create: {
-      email: "accountant@summit-synth.local",
+      email: "accountant@starmike-synth.local",
       passwordHash: defaultDevPasswordHash,
-      displayName: "Summit Reviewer / Accountant",
+      displayName: "Star Mike Controller",
       isPlatformAdmin: false,
     },
   });
 
   const summitEmployee = await prisma.user.upsert({
-    where: { email: "employee@summit-synth.local" },
-    update: { displayName: "Summit Store 1 Employee" },
+    where: { email: "employee@starmike-synth.local" },
+    update: { displayName: "Alex Rivera (Store #1 Associate)" },
     create: {
-      email: "employee@summit-synth.local",
+      email: "employee@starmike-synth.local",
       passwordHash: defaultDevPasswordHash,
-      displayName: "Summit Store 1 Employee",
+      displayName: "Alex Rivera (Store #1 Associate)",
       isPlatformAdmin: false,
     },
   });
@@ -91,13 +93,13 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
     },
   });
 
-  // 2. Two isolated organizations
+  // 2. Two isolated organizations (Primary: Star Mike with 10 businesses + Secondary isolation tenant)
   const summitOrg = await prisma.organization.upsert({
-    where: { slug: "summit-fuel-synth" },
-    update: { name: "Summit Fuel & Retail Group (Synthetic)" },
+    where: { slug: "star-mike-synth" },
+    update: { name: "Star Mike Enterprises" },
     create: {
-      slug: "summit-fuel-synth",
-      name: "Summit Fuel & Retail Group (Synthetic)",
+      slug: "star-mike-synth",
+      name: "Star Mike Enterprises",
       industryVertical: "retail_fuel",
       settings: { defaultCurrency: "USD", isSyntheticFixture: true },
     },
@@ -114,22 +116,35 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
     },
   });
 
-  // 3. Dynamic Locations
+  // 3. Dynamic Locations (10 Star Mike Businesses)
+  const starMikeNames = [
+    "Star Mike #01 Airline Hwy Fuel & Mart",
+    "Star Mike #02 Chef Menteur Travel Center",
+    "Star Mike #03 Veterans Memorial Express",
+    "Star Mike #04 Canal Street Liquor & Fuel",
+    "Star Mike #05 Lapalco Blvd Corner Stop",
+    "Star Mike #06 Barataria Quick Mart",
+    "Star Mike #07 Causeway Diesel & Deli",
+    "Star Mike #08 Clearview Parkway Station",
+    "Star Mike #09 Marrero Spirits & Fuel",
+    "Star Mike #10 I-10 Corridor Fleet Plaza",
+  ];
   const summitLocations = [];
   for (let i = 1; i <= summitStoreCount; i++) {
-    const code = `SUM-${String(i).padStart(2, "0")}`;
+    const code = `SM-${String(i).padStart(2, "0")}`;
+    const storeName = starMikeNames[i - 1] ?? `Star Mike #${String(i).padStart(2, "0")} Fuel & Mart`;
     const authorityMode =
       i % 2 === 0 ? InventoryAuthorityMode.external_authority : InventoryAuthorityMode.businessos_ledger;
     const loc = await prisma.location.upsert({
       where: { organizationId_code: { organizationId: summitOrg.id, code } },
-      update: { name: `Summit Station #${i} (Synthetic)` },
+      update: { name: storeName },
       create: {
         organizationId: summitOrg.id,
         code,
-        name: `Summit Station #${i} (Synthetic)`,
-        address: `${100 + i} Synthetic Hwy, Baton Rouge, LA`,
+        name: storeName,
+        address: `${100 + i * 12} Corridor Pkwy, New Orleans, LA`,
         timezone: "America/Chicago",
-        locationType: "gas_convenience",
+        locationType: i % 3 === 0 ? "convenience_liquor" : "gas_convenience",
         inventoryAuthorityMode: authorityMode,
         externalMappings: { mockPosTerminalId: `PASSPORT-SYNTH-${code}` },
       },
@@ -231,21 +246,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
   }
 
   // 5. Core Module Definitions
-  const coreModules = [
-    { moduleKey: "document", label: "Document Vault", description: "Licenses, bills, contracts, and uploaded records" },
-    { moduleKey: "fuel_delivery", label: "Fuel Deliveries", description: "Fuel BOLs, quotes, and invoice audits" },
-    { moduleKey: "inventory_product", label: "Inventory Products", description: "Canonical product catalog and pack conversions" },
-    { moduleKey: "location", label: "Store Locations", description: "Organization locations and POS mappings" },
-    { moduleKey: "workforce_employee", label: "Workforce Profiles", description: "Employees, schedules, and attendance" },
-  ];
-
-  for (const mod of coreModules) {
-    await prisma.moduleDefinition.upsert({
-      where: { moduleKey: mod.moduleKey },
-      update: { label: mod.label, description: mod.description },
-      create: { ...mod, isCore: true, supportsCustomFields: true, status: ConfigStatus.published, version: 1 },
-    });
-  }
+  await ensureCoreModules(prisma);
 
   // 6. Seed initial Founder-Published Custom Fields
   const existingTruckField = await prisma.fieldDefinition.findFirst({
@@ -307,7 +308,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
   // 7. Synthetic Fuel Delivery + Integration Connections for Summit & Harbor
   if (summitLocations[0]) {
     await prisma.fuelDelivery.upsert({
-      where: { organizationId_bolReference: { organizationId: summitOrg.id, bolReference: "SYNTH-BOL-1001" } },
+      where: { organizationId_bolReference_fuelGrade: { organizationId: summitOrg.id, bolReference: "SYNTH-BOL-1001", fuelGrade: "regular" } },
       update: {},
       create: {
         organizationId: summitOrg.id,
@@ -328,7 +329,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
 
   if (harborLocations[0]) {
     await prisma.fuelDelivery.upsert({
-      where: { organizationId_bolReference: { organizationId: harborOrg.id, bolReference: "SYNTH-BOL-1001" } },
+      where: { organizationId_bolReference_fuelGrade: { organizationId: harborOrg.id, bolReference: "SYNTH-BOL-1001", fuelGrade: "diesel" } },
       update: {},
       create: {
         organizationId: harborOrg.id,
@@ -366,6 +367,169 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
           isReadOnly: true,
         },
         config: { mode: "mock_fixture", note: "No live POS terminal connected" },
+      },
+    });
+  }
+
+  // 8. Step 2 Synthetic Fixtures (Suppliers, Fuel Contract, Products, Employees)
+  const summitSupplier = await prisma.supplier.upsert({
+    where: { organizationId_supplierCode: { organizationId: summitOrg.id, supplierCode: "SYNTH-GULF-WHOLESALE" } },
+    update: {},
+    create: {
+      organizationId: summitOrg.id,
+      name: "Gulf Wholesale Fuel Distributors (Synthetic)",
+      supplierCode: "SYNTH-GULF-WHOLESALE",
+    },
+  });
+
+  await prisma.supplierContract.upsert({
+    where: { organizationId_contractCode: { organizationId: summitOrg.id, contractCode: "SYNTH-CONTRACT-2026" } },
+    update: {},
+    create: {
+      organizationId: summitOrg.id,
+      supplierId: summitSupplier.id,
+      contractCode: "SYNTH-CONTRACT-2026",
+      name: "2026 Rack + Delivery Formula (Synthetic)",
+      effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+      pricingBasis: "delivery_date",
+      basePricePerGallon: "2.5000",
+      freightPerGallon: "0.0000",
+      discountPerGallon: "0.0000",
+      toleranceCentsPerGal: "0.0050",
+    },
+  });
+
+  const colaProduct = await prisma.product.upsert({
+    where: { organizationId_sku: { organizationId: summitOrg.id, sku: "SKU-COLA-20OZ" } },
+    update: {},
+    create: {
+      organizationId: summitOrg.id,
+      upc: "049000042566",
+      sku: "SKU-COLA-20OZ",
+      name: "Synthetic Cola 20oz",
+      baseUnit: "each",
+      casePackSize: 24,
+    },
+  });
+
+  await prisma.packageConversion.upsert({
+    where: { productId_fromUnit_toUnit: { productId: colaProduct.id, fromUnit: "case", toUnit: "each" } },
+    update: { multiplier: 24 },
+    create: {
+      organizationId: summitOrg.id,
+      productId: colaProduct.id,
+      fromUnit: "case",
+      toUnit: "each",
+      multiplier: 24,
+    },
+  });
+
+  if (summitLocations[0]) {
+    await prisma.inventoryMovement.upsert({
+      where: {
+        organizationId_sourceIdempotencyKey: {
+          organizationId: summitOrg.id,
+          sourceIdempotencyKey: `seed-opening-${summitLocations[0].code}-${colaProduct.sku}`,
+        },
+      },
+      update: {},
+      create: {
+        organizationId: summitOrg.id,
+        locationId: summitLocations[0].id,
+        productId: colaProduct.id,
+        movementType: "opening_balance",
+        quantityDeltaEaches: "18.0000",
+        sourceType: "seed_opening",
+        sourceId: "seed-v1",
+        sourceIdempotencyKey: `seed-opening-${summitLocations[0].code}-${colaProduct.sku}`,
+        note: "Synthetic opening count (below 24-each threshold to trigger reorder attention)",
+        actorUserId: summitOwner.id,
+      },
+    });
+
+    await prisma.reorderRule.upsert({
+      where: { locationId_productId: { locationId: summitLocations[0].id, productId: colaProduct.id } },
+      update: {},
+      create: {
+        organizationId: summitOrg.id,
+        locationId: summitLocations[0].id,
+        productId: colaProduct.id,
+        minThresholdEaches: "24.0000",
+        targetStockEaches: "96.0000",
+        leadTimeDays: 3,
+      },
+    });
+  }
+
+  const emp1 = await prisma.employee.upsert({
+    where: { organizationId_employeeCode: { organizationId: summitOrg.id, employeeCode: "EMP-101" } },
+    update: {},
+    create: {
+      organizationId: summitOrg.id,
+      userId: summitEmployee.id,
+      employeeCode: "EMP-101",
+      fullName: "Alex Rivera (Star Mike Store #01)",
+      hourlyRate: "15.5000",
+    },
+  });
+
+  if (summitLocations[0]) {
+    await prisma.employeeLocationAssignment.upsert({
+      where: { employeeId_locationId: { employeeId: emp1.id, locationId: summitLocations[0].id } },
+      update: {},
+      create: {
+        organizationId: summitOrg.id,
+        employeeId: emp1.id,
+        locationId: summitLocations[0].id,
+        isPrimary: true,
+      },
+    });
+  }
+  if (summitLocations[1]) {
+    await prisma.employeeLocationAssignment.upsert({
+      where: { employeeId_locationId: { employeeId: emp1.id, locationId: summitLocations[1].id } },
+      update: {},
+      create: {
+        organizationId: summitOrg.id,
+        employeeId: emp1.id,
+        locationId: summitLocations[1].id,
+        isPrimary: false,
+      },
+    });
+  }
+
+  // 9. Step 3 Seed Fixtures (Email Connection, Supplier Email Rule, Evaluation Sample)
+  const existingEmailConn = await prisma.emailConnection.findFirst({
+    where: { organizationId: summitOrg.id, accountEmail: "ap-intake@starmike-synth.local" },
+  });
+  if (!existingEmailConn) {
+    await prisma.emailConnection.create({
+      data: {
+        organizationId: summitOrg.id,
+        connectionType: "forwarding",
+        accountEmail: "ap-intake@starmike-synth.local",
+        forwardingAddress: "intake+star-mike-synth@inbound.businessos.local",
+        status: "mock_ready",
+        allowedSenders: ["billing@gulf-wholesale-synth.local"],
+      },
+    });
+  }
+
+  const existingEval = await prisma.evaluationSample.findFirst({
+    where: { name: "Synthetic Fuel BOL $2.50 Extraction" },
+  });
+  if (!existingEval) {
+    await prisma.evaluationSample.create({
+      data: {
+        organizationId: summitOrg.id,
+        name: "Synthetic Fuel BOL $2.50 Extraction",
+        documentType: "fuel_delivery",
+        inputText: "BOL-SYNTH-9901 | 2000 GAL regular @ 2.50 USD | Supplier: SYNTH-GULF-WHOLESALE",
+        expectedFields: {
+          deliveryReference: "BOL-SYNTH-9901",
+          quantityGallons: "2000",
+          quotedUnitPrice: "2.50",
+        },
       },
     });
   }

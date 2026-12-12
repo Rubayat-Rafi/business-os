@@ -49,12 +49,12 @@ describe("BusinessOS Step 1 End-to-End Integration", () => {
     };
 
     founderToken = (await login("founder@businessos.local")).accessToken;
-    const sOwner = await login("owner@summit-synth.local");
+    const sOwner = await login("owner@starmike-synth.local");
     summitOwnerToken = sOwner.accessToken;
     summitOrgId = sOwner.activeOrganizationId!;
 
-    summitManagerToken = (await login("manager@summit-synth.local")).accessToken;
-    summitAccountantToken = (await login("accountant@summit-synth.local")).accessToken;
+    summitManagerToken = (await login("manager@starmike-synth.local")).accessToken;
+    summitAccountantToken = (await login("accountant@starmike-synth.local")).accessToken;
 
     const hOwner = await login("owner@harbor-synth.local");
     harborOwnerToken = hOwner.accessToken;
@@ -120,10 +120,10 @@ describe("BusinessOS Step 1 End-to-End Integration", () => {
       .expect(200);
     expect(managerLocs.body).toHaveLength(2);
 
-    const store3 = summitLocations.find((l) => l.code === "SUM-03");
+    const store3 = summitLocations.find((l) => l.code === "SM-03");
     expect(store3).toBeDefined();
 
-    // Manager assigned to SUM-01 & SUM-02 is denied creating a delivery at SUM-03
+    // Manager assigned to SUM-01 & SUM-02 is denied creating a delivery at SM-03
     const denied = await request(app.getHttpServer())
       .post("/api/v1/fuel/deliveries")
       .set("Authorization", `Bearer ${summitManagerToken}`)
@@ -385,13 +385,13 @@ describe("BusinessOS Step 1 End-to-End Integration", () => {
       .post("/api/v1/locations")
       .set("Authorization", `Bearer ${summitOwnerToken}`)
       .send({
-        code: "SUM-05",
+        code: "SM-11",
         name: "Summit Station #5 (Dynamic)",
         timezone: "America/Chicago",
         inventoryAuthorityMode: "businessos_ledger",
       })
       .expect(201);
-    expect(createLoc.body.code).toBe("SUM-05");
+    expect(createLoc.body.code).toBe("SM-11");
 
     // Non-founder owner cannot change authoritative inventory mode directly
     const nonFounderModeChange = await request(app.getHttpServer())

@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: businessos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: businessos
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U businessos -d businessos"]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: infra/deploy/Dockerfile.api
+      target: build
+    environment:
+      DATABASE_URL: postgresql://businessos:${POSTGRES_PASSWORD}@postgres:5432/businessos?schema=public
+    command: [pnpm, exec, prisma, migrate, deploy]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/deploy/Dockerfile.api
+    environment:
+      DATABASE_URL: postgresql://businessos:${POSTGRES_PASSWORD}@postgres:5432/businessos?schema=public
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:?Set AUTH_TOKEN_SECRET}
+      STORAGE_SIGNING_SECRET: ${STORAGE_SIGNING_SECRET:?Set STORAGE_SIGNING_SECRET}
+      EMAIL_WEBHOOK_SECRET: ${EMAIL_WEBHOOK_SECRET:?Set EMAIL_WEBHOOK_SECRET}
+      LOCAL_STORAGE_ROOT: /app/.data/private-storage
+      WEB_ORIGIN: http://localhost:8080
+      AI_PROVIDER: mock
+    volumes:
+      - documents:/app/.data/private-storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: infra/deploy/Dockerfile.worker
+    environment:
+      DATABASE_URL: postgresql://businessos:${POSTGRES_PASSWORD}@postgres:5432/businessos?schema=public
+      AI_PROVIDER: mock
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: ../..
+      dockerfile: infra/deploy/Dockerfile.web
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  database:
+  documents:

@@ -15,14 +15,15 @@ Updated against `BUSINESSOS_MASTER_SPEC_v1.1.md`.
 - [x] Fuel delivery `customFields` persistence slice (proves zero-SQL-migration custom fields)
 - [x] Mock adapters for AI Provider, Email Ingestion, and Universal POS Connector (`packages/integrations`)
 - [x] Async worker skeleton (`apps/worker`) + minimal verification web console (`apps/web`)
-- [ ] Initialize `.git` & push to owner-controlled private GitHub repository (requires user local `git init` + private remote authorization; `.git` creation is restricted inside sandbox)
+- [x] Initialize `.git` & push to owner-controlled private GitHub repository (pushed to `origin/main` by founder)
 
-## Step 2 — Responsive Web Application & Manual Operations (Pending Founder Approval of Step 1)
-- [ ] Full schema-driven forms, tables, saved views, and configurable dashboard widgets
-- [ ] Smart Document Vault UI + obligations/reminders scheduler
-- [ ] Fuel Delivery, Quote, and Invoice Auditor UI + two-stage reconciliation
-- [ ] Workforce management (shifts, clock-in/out, breaks, timesheet approvals)
-- [ ] Inventory receiving, ledger, counts, and CSV/XML dry-run import
+## Step 2 — Responsive Web Application & Manual Operations
+- [x] Responsive Desktop/Mobile Web App (`apps/web`), schema-driven custom field forms (`DynamicCustomFields`), founder-only Customization Studio (`FounderStudioView`), and versioned table/form/dashboard layouts (`PUT /api/v1/views/*`, `PUT /api/v1/dashboard/layout`)
+- [x] Exception-first Owner Dashboard (`GET /api/v1/dashboard/overview`, KPIs, `requiresAttention` drill-downs, `storeComparison`)
+- [x] Smart Document Vault & Obligations (`Obligation`, `ObligationEvent`, `Reminder` scheduler with dedupe keys, missing-date review routing, document versioning, paid/renewed cancellation)
+- [x] Fuel Delivery & Two-Stage Invoice Auditor (`SupplierContract`, `PriceNotice`, `SupplierInvoice`, `DeliveryInvoiceAllocation`, `FuelReconciliation`, `DisputeEvent`, dispute packet export, no double-counting)
+- [x] Workforce management (`Employee`, `AttendanceEvent` idempotency, overnight shift/break aggregation, missed-checkout flagging, audited manager corrections, timesheet approval & CSV export, employee own-record isolation)
+- [x] Smart Inventory & Manual/Fixture POS Import (`PackageConversion` cases-to-eaches, physical receiving confirmation, `InventoryMovement` immutable ledger, physical counts, CSV/JSON preview & idempotent commit, dual `businessos_ledger` vs `external_authority` enforcement)
 
 ## Step 3 — Automated Gmail, AI & Integrations (Pending Step 2)
 - [ ] Gmail OAuth + Pub/Sub + forwarding webhook ingestion
@@ -34,3 +35,31 @@ Updated against `BUSINESSOS_MASTER_SPEC_v1.1.md`.
 - [ ] Staging deployment + restore drill
 - [ ] One-store live pilot sign-off & rollout waves
 - [ ] Capacitor iOS & Android packaging
+
+
+## Step 3 — AI Automation, Email Ingestion, Review Center, Rules & Grounded Chatbot (Completed & Verified)
+- [x] Prisma schema & migration `20261212010000_step3_automation` (`EmailConnection`, `EmailMessage`, `EmailAttachment`, `SupplierEmailRule`, `ExtractionRun`, `ReviewTask`, `ReviewCorrection`, `ModelUsage`, `RuleExecutionLog`, `EvaluationSample`)
+- [x] Email forwarding webhook (`POST /api/v1/integrations/email/forwarding-webhook`) with HMAC signature verification, HTML sanitization, sender allowlist, SHA-256 document deduplication matching manual uploads
+- [x] Gmail OAuth mock connect/disconnect/cursor-recovery sync (`POST /api/v1/integrations/gmail/*`)
+- [x] Grounded AI adapter (`MockAiProviderAdapter` + `OpenAiCompatibleAiAdapter`) with prompt-injection warnings and `WorkerEngine` transaction creating `ModelUsage`, `ExtractionRun`, and `ReviewTask`
+- [x] Human-in-the-Loop Review Center (`GET/PATCH/POST /api/v1/review/tasks*`) enforcing atomic single-posting on approval and blocking posting while keeping evidence on rejection
+- [x] Founder-only Metadata Workflow Rules (`POST /api/v1/workflows`, `POST /api/v1/workflows/:id/evaluate`) with allowlisted triggers/actions, idempotency logs, and recursion loop prevention
+- [x] Read-only tenant-scoped AI Chatbot (`POST /api/v1/chatbot/query`) refusing mutations and denying cross-tenant probes with `403 FORBIDDEN_TENANT_SCOPE`
+- [x] Founder AI Ops metrics & golden evaluation suite (`GET /api/v1/admin/ai-metrics`, `POST /api/v1/admin/evaluations/run`)
+
+## Step 4 — Mobile Capacitor Abstraction, Packaging, Deployment IaC & DR Drill (Completed & Verified)
+- [x] Web + Capacitor device layer (`apps/web/capacitor.config.ts`, `apps/web/src/platform/device.ts`) with offline-first attendance punch queue & metadata read cache
+- [x] Step 3 & Step 4 Web UI views (`ReviewCenterView.tsx`, `AiOpsWorkflowView.tsx`, `ChatbotDrawer.tsx`) wired into `apps/web/src/App.tsx`
+- [x] POS CSV & XML import parser (`parsePosCsvOrXml` in `packages/integrations/src/pos-connector.ts`)
+- [x] Production container Dockerfiles & Nginx SPA/API proxy (`infra/deploy/Dockerfile.{api,worker,web}`, `infra/deploy/nginx.conf`)
+- [x] Staging/production deployment runbook, pilot store rollout plan, backup/restore runbook, and executable `scripts/backup-restore-drill.ts`
+- [x] End-to-end verification in `tests/integration/step3_4.e2e.spec.ts`
+
+
+## Redesign Release — Production UI, Deep-Linking, Full Operational CRUD & DR Verification
+- [x] Record URLs (`?tab=...&store=...&record=...&from=...&to=...`) & Today deep-links with back navigation preserving filters
+- [x] Inline document previews (`GET /api/v1/documents/:id/download-url` `?inline=1` + `SourcePreviewPanel`) & desktop side-by-side Inbox (`ReviewCenterView`) with labeled scalar extraction editing and diff log
+- [x] Complete Bills & Renewals (`VaultView`: `PATCH /api/v1/obligations/:id` with optimistic concurrency & deduplicated reminders, `POST /api/v1/obligations/:id/renew`, owner assignment, search, CSV export) and Fuel Audit (`FuelView`: supplier/contract/invoice editing via `PATCH /api/v1/fuel/invoices/:id`, reconciliation, dispute packet export)
+- [x] Complete Inventory & Workforce (`InventoryView`: authority source badges, POS CSV preview/commit, `GET /api/v1/inventory/movements`, `GET /api/v1/inventory/imports`, atomic `POST /api/v1/inventory/adjustments`; `ScheduleView` + `WorkforceView`: shift publish/edit/cancel, attendance punch fix queue, pay-period generate/approve/CSV export)
+- [x] Complete Founder Studio (`FounderStudioView`) visual editors for fields/role permissions, form sections, table columns/sort, Today dashboard widgets, role/store preview, publish/rollback, and configuration request resolution, rendered across modules via `MetadataRenderer` & `IntegrationsView`
+- [x] `STORAGE_DRIVER=local|s3_compatible` SigV4 storage abstraction & full 31-table + file SHA-256 + reconciled totals DR drill (`scripts/backup-restore-drill.ts`, verified in `tests/integration/step3_4.e2e.spec.ts`)

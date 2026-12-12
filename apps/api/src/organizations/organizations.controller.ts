@@ -105,6 +105,24 @@ export class OrganizationsController {
   }
 
   @RequireTenantScope()
+  @RequirePermissions(PERMISSIONS.ORG_READ)
+  @Get("organizations/members")
+  async listMembers(@CurrentPrincipal() principal: AuthenticatedPrincipal) {
+    const orgId = principal.organizationId!;
+    const rows = await this.prisma.membership.findMany({
+      where: { organizationId: orgId, status: "active" },
+      include: { user: { select: { id: true, email: true, displayName: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    return rows.map((r) => ({
+      userId: r.userId,
+      role: r.role,
+      email: r.user.email,
+      displayName: r.user.displayName,
+    }));
+  }
+
+  @RequireTenantScope()
   @RequirePermissions(PERMISSIONS.ORG_MANAGE_USERS)
   @Post("memberships/invite")
   async inviteMember(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {

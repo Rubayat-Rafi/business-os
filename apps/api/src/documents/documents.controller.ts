@@ -7,6 +7,7 @@ import {
   Inject,
   NotFoundException,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -252,6 +253,7 @@ export class DocumentsController {
         documentVersionId: result.version.id,
         fileName,
         mimeType,
+        textContent: bytes.toString("utf8").replace(/[^\x20-\x7E\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 12000),
       },
     });
 
@@ -278,6 +280,68 @@ export class DocumentsController {
       version: result.version,
       processingJobId: queued.jobId,
     };
+  }
+
+  @RequireTenantScope()
+  @RequirePermissions(PERMISSIONS.DOCUMENT_WRITE)
+  @Patch(":id")
+  async updateDocument(
+    @CurrentPrincipal() principal: AuthenticatedPrincipal,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const schema = z.object({
+      title: z.string().min(1).max(200).optional(),
+      documentType: z.string().min(2).max(64).optional(),
+      issuer: z.string().max(120).nullable().optional(),
+      referenceNumber: z.string().max(120).nullable().optional(),
+      dueDate: z.string().datetime().nullable().optional(),
+      expiryDate: z.string().datetime().nullable().optional(),
+      amount: z.string().regex(/^\d+(?:\.\d{1,4})?$/).nullable().optional(),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    const orgId = principal.organizationId!;
+
+    const existing = await this.prisma.document.findFirst({
+      where: { id, organizationId: orgId },
+      include: { documentLocations: { select: { locationId: true } } },
+    });
+    if (!existing) {
+      throw new NotFoundException({ code: ERROR_CODES.RESOURCE_NOT_FOUND, message: "Document not found" });
+    }
+    if (
+      principal.allowedLocationIds !== "ALL" &&
+      existing.scopeType === "locations" &&
+      !existing.documentLocations.some((l) => principal.allowedLocationIds.includes(l.locationId))
+    ) {
+      throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Location denied" });
+    }
+
+    const updated = await this.prisma.document.update({
+      where: { id: existing.id },
+      data: {
+        ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+        ...(parsed.data.documentType !== undefined ? { documentType: parsed.data.documentType } : {}),
+        ...(parsed.data.issuer !== undefined ? { issuer: parsed.data.issuer } : {}),
+        ...(parsed.data.referenceNumber !== undefined ? { referenceNumber: parsed.data.referenceNumber } : {}),
+        ...(parsed.data.dueDate !== undefined ? { dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : null } : {}),
+        ...(parsed.data.expiryDate !== undefined ? { expiryDate: parsed.data.expiryDate ? new Date(parsed.data.expiryDate) : null } : {}),
+        ...(parsed.data.amount !== undefined ? { amount: parsed.data.amount } : {}),
+      },
+    });
+
+    await this.audit.record({
+      organizationId: orgId,
+      actorUserId: principal.userId,
+      action: "document.updated",
+      targetType: "document",
+      targetId: existing.id,
+      correlationId: principal.correlationId,
+      metadata: parsed.data as Record<string, unknown>,
+    });
+
+    return updated;
   }
 
   @RequireTenantScope()
@@ -407,8 +471,62 @@ export class DocumentsController {
 
     return {
       downloadUrl: `/api/v1/documents/${doc.id}/download?token=${encodeURIComponent(token)}`,
+      inlinePreviewUrl: `/api/v1/documents/${doc.id}/download?token=${encodeURIComponent(token)}&inline=1`,
+      mimeType: version.mimeType,
+      fileName: version.fileName,
       expiresInSeconds: 120,
     };
+  }
+
+  @RequireTenantScope()
+  @RequirePermissions(PERMISSIONS.DOCUMENT_WRITE)
+  @ApiConsumes("multipart/form-data", "application/json")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: MAX_UPLOAD_BYTES } }))
+  @Post(":id/versions")
+  async addDocumentVersion(
+    @CurrentPrincipal() principal: AuthenticatedPrincipal,
+    @Param("id") id: string,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body() body: { fileName?: string; mimeType?: string; contentBase64?: string },
+  ) {
+    const doc = await this.verifyDocumentAccess(principal, id);
+    const bytes = file?.buffer
+      ? file.buffer
+      : body?.contentBase64
+        ? Buffer.from(body.contentBase64, "base64")
+        : null;
+    if (!bytes || bytes.byteLength === 0) {
+      throw new BadRequestException("File upload or contentBase64 is required");
+    }
+    const mimeType = file?.mimetype ?? body?.mimeType ?? "application/pdf";
+    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      throw new BadRequestException(`Unsupported MIME type: ${mimeType}`);
+    }
+    const fileName = file?.originalname ?? body?.fileName ?? "renewal.pdf";
+    const nextVersionNumber = (doc.versions[0]?.versionNumber ?? 0) + 1;
+    const stored = await this.storage.putObject({
+      organizationId: principal.organizationId!,
+      documentId: doc.id,
+      versionNumber: nextVersionNumber,
+      fileName,
+      bytes,
+    });
+
+    const version = await this.prisma.documentVersion.create({
+      data: {
+        organizationId: principal.organizationId!,
+        documentId: doc.id,
+        versionNumber: nextVersionNumber,
+        storageKey: stored.storageKey,
+        fileName,
+        mimeType,
+        sizeBytes: stored.sizeBytes,
+        sha256Hash: stored.sha256Hash,
+        sourceChannel: "manual_upload",
+        createdByUserId: principal.userId,
+      },
+    });
+    return { documentId: doc.id, version };
   }
 
   @PublicRoute()
@@ -416,6 +534,7 @@ export class DocumentsController {
   async downloadDocument(
     @Param("id") id: string,
     @Query("token") token: string | undefined,
+    @Query("inline") inline: string | undefined,
     @Res() res: Response,
   ) {
     if (!token) {
@@ -444,8 +563,9 @@ export class DocumentsController {
     }
 
     const bytes = await this.storage.getObject(version.storageKey);
+    const disposition = inline === "1" ? "inline" : "attachment";
     res.setHeader("Content-Type", version.mimeType);
-    res.setHeader("Content-Disposition", `attachment; filename="${version.fileName.replace(/"/g, "")}"`);
+    res.setHeader("Content-Disposition", `${disposition}; filename="${version.fileName.replace(/"/g, "")}"`);
     res.setHeader("Cache-Control", "private, no-store");
     res.send(bytes);
   }

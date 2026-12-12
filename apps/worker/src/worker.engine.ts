@@ -1,8 +1,8 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
-import { MockAiProviderAdapter, MockEmailIngestionAdapter, MockPosAdapter } from "@businessos/integrations";
+import { createAiProviderFromEnv, MockEmailIngestionAdapter, MockPosAdapter } from "@businessos/integrations";
 
 export class WorkerEngine {
-  private readonly aiAdapter = new MockAiProviderAdapter();
+  private readonly aiAdapter = createAiProviderFromEnv();
   private readonly emailAdapter = new MockEmailIngestionAdapter();
   private readonly posAdapter = new MockPosAdapter();
 
@@ -23,24 +23,30 @@ export class WorkerEngine {
 
     for (const job of jobs) {
       try {
-        await this.prisma.processingJob.update({
-          where: { id: job.id },
+        const claim = await this.prisma.processingJob.updateMany({
+          where: { id: job.id, status: "queued" },
           data: { status: "extracting", startedAt: new Date(), attemptCount: job.attemptCount + 1 },
         });
+
+        if (claim.count === 0) continue;
 
         const payload = (job.payload ?? {}) as {
           documentVersionId?: string;
           fileName?: string;
           mimeType?: string;
+          textContent?: string;
         };
+
+        const docVersionId = payload.documentVersionId ?? job.documentVersionId;
+        const textContent = payload.textContent ?? payload.fileName ?? "";
 
         const classification = await this.aiAdapter.classify(
           {
             organizationId: job.organizationId,
-            documentVersionId: payload.documentVersionId ?? job.documentVersionId ?? "unknown",
+            documentVersionId: docVersionId ?? "unknown",
             mimeType: payload.mimeType ?? "application/pdf",
             fileName: payload.fileName ?? "unknown.pdf",
-            textContent: payload.fileName ?? "",
+            textContent,
           },
           1,
         );
@@ -48,33 +54,77 @@ export class WorkerEngine {
         const extraction = await this.aiAdapter.extract(
           {
             organizationId: job.organizationId,
-            documentVersionId: payload.documentVersionId ?? job.documentVersionId ?? "unknown",
+            documentVersionId: docVersionId ?? "unknown",
             mimeType: payload.mimeType ?? "application/pdf",
             fileName: payload.fileName ?? "unknown.pdf",
-            textContent: "",
+            textContent,
           },
-          { supplierAccount: "string", deliveryReference: "string", deliveryDate: "date" },
+          { supplierAccount: "string", deliveryReference: "string", deliveryDate: "date", quantityGallons: "decimal", quotedUnitPrice: "decimal" },
           { schemaVersion: 1, modelTier: "fast" },
         );
 
-        await this.prisma.processingJob.update({
-          where: { id: job.id },
-          data: {
-            status: "needs_review",
-            completedAt: new Date(),
-            result: {
-              classification,
-              extraction,
-              note: "Routed to human review per Step 1 safety policy (no autonomous posting)",
-            } as unknown as Prisma.InputJsonValue,
-          },
+        await this.prisma.$transaction(async (tx) => {
+          await tx.modelUsage.create({
+            data: {
+              organizationId: job.organizationId,
+              providerName: extraction.usage.provider,
+              modelName: extraction.usage.model,
+              operation: "extract",
+              inputTokens: extraction.usage.inputTokens,
+              outputTokens: extraction.usage.outputTokens,
+              latencyMs: extraction.usage.latencyMs,
+              isMock: extraction.usage.isMock,
+            },
+          });
+
+          if (docVersionId) {
+            const run = await tx.extractionRun.create({
+              data: {
+                organizationId: job.organizationId,
+                documentVersionId: docVersionId,
+                schemaVersion: extraction.schemaVersion,
+                providerName: extraction.usage.provider,
+                modelName: extraction.usage.model,
+                isMock: extraction.usage.isMock,
+                documentType: classification.documentType,
+                extractedPayload: extraction.extracted as Prisma.InputJsonValue,
+                evidence: extraction.evidence as unknown as Prisma.InputJsonValue,
+                warnings: [...classification.warnings, ...extraction.warnings] as Prisma.InputJsonValue,
+              },
+            });
+
+            await tx.reviewTask.create({
+              data: {
+                organizationId: job.organizationId,
+                documentVersionId: docVersionId,
+                extractionRunId: run.id,
+                targetModuleKey: classification.documentType === "fuel_delivery" ? "fuel_delivery" : "document",
+                status: "pending_review",
+                proposedData: extraction.extracted as Prisma.InputJsonValue,
+              },
+            });
+          }
+
+          await tx.processingJob.update({
+            where: { id: job.id },
+            data: {
+              status: "needs_review",
+              completedAt: new Date(),
+              result: {
+                classification,
+                extraction,
+                note: "Routed to human Review Center (no autonomous financial posting)",
+              } as unknown as Prisma.InputJsonValue,
+            },
+          });
         });
+
         processed++;
       } catch (err) {
         failed++;
         const nextStatus = job.attemptCount + 1 >= job.maxAttempts ? "dead_letter" : "failed";
-        await this.prisma.processingJob.update({
-          where: { id: job.id },
+        await this.prisma.processingJob.updateMany({
+          where: { id: job.id, status: "extracting" },
           data: {
             status: nextStatus,
             lastError: err instanceof Error ? err.message : String(err),
