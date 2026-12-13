@@ -15,8 +15,10 @@ coverage/
 *.pem
 *.key
 
-# Local runtime & private storage
-/train/
+# All PDFs stay local. Plans, notices and review files are tracked.
+*.[pP][dD][fF]
+
+# Local runtime state. Source and developer handoff files are tracked.
 .data/
 storage-data/
 tmp/

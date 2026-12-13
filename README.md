@@ -7,6 +7,7 @@ Authoritative specification: [BUSINESSOS_MASTER_SPEC_v1.1.md](./BUSINESSOS_MASTE
 
 Branch `redesign/simple-ui-fuel-first` holds the simple redesign and the fuel flow. `main` keeps the earlier version until the owner says development is complete.
 See [docs/DEVELOPMENT_CHECKLIST.md](./docs/DEVELOPMENT_CHECKLIST.md) for what is built and what still needs the owner's accounts.
+See [docs/DEVELOPER_HANDOFF.md](./docs/DEVELOPER_HANDOFF.md) for setup commands, receipt plans, screenshots and local verification scripts. All PDFs stay local and are excluded from Git.
 
 The code is a `pnpm` monorepo with `apps/api`, `apps/worker`, `apps/web` and the shared packages under `packages/`.
 Data lives in PostgreSQL through Prisma (`prisma/schema.prisma`, SQL migrations, synthetic seed).

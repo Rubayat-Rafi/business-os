@@ -18,6 +18,6 @@ Daily price forms accept pasted notifications and preserve six decimals, includi
 
 The migration widens fuel rate columns from DECIMAL(18,4) to DECIMAL(18,6). Other money and quantity columns retain their existing precision. Historical values retain their saved precision. Receipt observations use the existing FuelDelivery customFields JSON storage, with validated API inputs and audit history. No historical supplier quantity is relabeled as an independent physical receipt.
 
-Private scans and local review outputs stay under ignored train/ and .data/ directories. No customer receipts belong in source control.
+Price notices and review outputs in train/ are tracked for the GitHub developer handoff. All PDFs stay local and are ignored. Generated runtime databases, backups, browser profiles, credentials and temporary implementation scripts remain local. See ../DEVELOPER_HANDOFF.md for the repository map and setup instructions.
 
 Verification includes unit tests for grouping, signed credits, nullable measurements and volume calculations, plus integration tests for explicit store selection, queued processing, supplier identity, six-decimal rates and existing approvals. Cloud accuracy, provider billing and hardware integrations require a configured account and permissioned sample evaluation.
