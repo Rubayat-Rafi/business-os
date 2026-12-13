@@ -15,6 +15,7 @@ export interface DocumentReading {
   pages: number;
   ocrConfidence: number | null;
   warnings: string[];
+  pageReadings?: Array<{ page: number; text: string; method: ReadMethod; confidence: number | null }>;
 }
 
 export interface ReadDocumentInput {
@@ -185,7 +186,6 @@ function lowConfidenceWarning(confidence: number | null): string[] {
 export async function readDocument(input: ReadDocumentInput): Promise<DocumentReading> {
   const mime = input.mimeType.toLowerCase();
   const name = input.fileName.toLowerCase();
-  const maxOcrPages = input.maxOcrPages ?? 3;
 
   if (mime.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif|tiff?|hei[cf])$/.test(name)) {
     let bytes = input.bytes;
@@ -223,27 +223,37 @@ export async function readDocument(input: ReadDocumentInput): Promise<DocumentRe
     const pdf = await getDocumentProxy(new Uint8Array(input.bytes));
     const { totalPages, items } = await extractTextItems(pdf);
     const pageTexts = items.map((pageItems) => rebuildLines(pageItems as TextItem[]).join("\n"));
-    const text = pageTexts.join("\n\f\n").trim();
-    if (letterCount(text) >= 25) {
-      return { method: "pdf_text", text, pages: totalPages, ocrConfidence: null, warnings: [] };
+    const pageReadings: NonNullable<DocumentReading["pageReadings"]> = [];
+    const warnings: string[] = [];
+    let remaining = input.maxOcrPages ?? totalPages;
+    for (let index = 0; index < totalPages; index++) {
+      const source = pageTexts[index] ?? "";
+      const words = source.match(/[A-Za-z]{2,}/g) ?? [];
+      const damaged = source.match(/[~_¦]/g)?.length ?? 0;
+      const good = letterCount(source) >= 25 && words.length > 5 && damaged < words.length / 4;
+      if (good) {
+        pageReadings.push({ page: index + 1, text: source, method: "pdf_text", confidence: null });
+        continue;
+      }
+      if (remaining-- <= 0) {
+        pageReadings.push({ page: index + 1, text: source, method: "unreadable", confidence: null });
+        warnings.push(`Page ${index + 1} needs OCR. Read limit reached.`);
+        continue;
+      }
+      try {
+        const rendered = await renderPageAsImage(pdf, index + 1, { canvasImport: () => import("@napi-rs/canvas"), scale: 2 });
+        const ocr = await ocrImages([rendered]);
+        pageReadings.push({ page: index + 1, text: ocr.text || source, method: "pdf_ocr", confidence: ocr.confidence });
+        warnings.push(...lowConfidenceWarning(ocr.confidence).map(w => `Page ${index + 1}. ${w}`));
+      } catch {
+        pageReadings.push({ page: index + 1, text: source, method: "unreadable", confidence: null });
+        warnings.push(`Page ${index + 1} could not be read. Enter its values manually.`);
+      }
     }
-    const pagesToRead = Math.min(totalPages, maxOcrPages);
-    const images: Uint8Array[] = [];
-    for (let page = 1; page <= pagesToRead; page += 1) {
-      images.push(await renderPageAsImage(pdf, page, { canvasImport: () => import("@napi-rs/canvas"), scale: 2 }));
-    }
-    const ocr = await ocrImages(images);
-    const warnings = [
-      ...(totalPages > pagesToRead ? [`Only the first ${pagesToRead} of ${totalPages} scanned pages were read.`] : []),
-      ...lowConfidenceWarning(ocr.confidence),
-      ...(letterCount(ocr.text) === 0 ? ["No text was found in this scan. Enter the values by hand."] : []),
-    ];
     return {
-      method: letterCount(ocr.text) > 0 ? "pdf_ocr" : "unreadable",
-      text: ocr.text,
-      pages: totalPages,
-      ocrConfidence: ocr.confidence,
-      warnings,
+      method: pageReadings.some(p => p.method === "pdf_ocr") ? "pdf_ocr" : "pdf_text",
+      text: pageReadings.map(p => p.text).join("\n\f\n"),
+      pages: totalPages, ocrConfidence: null, warnings, pageReadings,
     };
   }
 

@@ -766,7 +766,7 @@ model FuelDelivery {
   deliveryTimestamp DateTime @db.Timestamptz(6)
   fuelGrade         String
   quantityGallons   Decimal  @db.Decimal(18, 4)
-  quotedUnitPrice   Decimal? @db.Decimal(18, 4)
+  quotedUnitPrice   Decimal? @db.Decimal(18, 6)
   currency          String   @default("USD")
   status            String   @default("awaiting_invoice")
   customFields      Json     @default("{}")
@@ -992,7 +992,7 @@ model PriceNotice {
   locationId       String?  @db.Uuid
   effectiveDate    DateTime @db.Timestamptz(6)
   fuelGrade        String
-  quotedUnitPrice  Decimal  @db.Decimal(18, 4)
+  quotedUnitPrice  Decimal  @db.Decimal(18, 6)
   currency         String   @default("USD")
   sourceDocumentId String?  @db.Uuid
   sourceName       String?
@@ -1018,7 +1018,7 @@ model FuelDeliveryLine {
   grossGallons    Decimal  @db.Decimal(18, 4)
   netGallons      Decimal  @db.Decimal(18, 4)
   unit            String   @default("gallon")
-  quotedUnitPrice Decimal? @db.Decimal(18, 4)
+  quotedUnitPrice Decimal? @db.Decimal(18, 6)
   currency        String   @default("USD")
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -1066,7 +1066,7 @@ model InvoiceLine {
   supplierInvoiceId String  @db.Uuid
   fuelGrade         String
   invoicedQuantity  Decimal @db.Decimal(18, 4)
-  invoicedUnitPrice Decimal @db.Decimal(18, 4)
+  invoicedUnitPrice Decimal @db.Decimal(18, 6)
   lineSubtotal      Decimal @db.Decimal(18, 4)
   taxes             Decimal @default(0) @db.Decimal(18, 4)
   freight           Decimal @default(0) @db.Decimal(18, 4)
@@ -1106,9 +1106,9 @@ model FuelReconciliation {
   contractId                String?         @db.Uuid
   priceNoticeId             String?         @db.Uuid
   status                    FuelAuditStatus @default(needs_review)
-  expectedUnitPrice         Decimal?        @db.Decimal(18, 4)
-  quotedUnitPrice           Decimal?        @db.Decimal(18, 4)
-  invoicedUnitPrice         Decimal?        @db.Decimal(18, 4)
+  expectedUnitPrice         Decimal?        @db.Decimal(18, 6)
+  quotedUnitPrice           Decimal?        @db.Decimal(18, 6)
+  invoicedUnitPrice         Decimal?        @db.Decimal(18, 6)
   deliveredQuantity         Decimal?        @db.Decimal(18, 4)
   invoicedQuantity          Decimal?        @db.Decimal(18, 4)
   quoteVarianceAmount       Decimal         @default(0) @db.Decimal(18, 4)

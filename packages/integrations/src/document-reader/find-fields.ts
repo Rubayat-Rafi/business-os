@@ -288,6 +288,7 @@ function suggestKind(text: string, fuelLines: number, productLines: number): Sug
     count(/\bbill\b(?! of lading)/g);
   const productScore = count(/\b(cases?|upc|sku|item\s*#|qty|each|pack)\b/g) + productLines * 2;
 
+  if (productScore >= 3 && !/\b(gallons?|gals?|ulsd|bill of lading)\b/i.test(text)) return "inventory_receipt";
   if (fuelScore >= 2) return invoiceScore > 0 ? "fuel_invoice" : "fuel_delivery";
   if (licenseScore >= 2) return "license";
   if (billScore >= 2) return "bill";
@@ -382,6 +383,6 @@ export function findFields(text: string): FoundFields {
   return {
     kind: suggestKind(text, fuelLineCount, productLineCount),
     fields: fields.slice(0, 60),
-    lineItems: lineItems.slice(0, 80),
+    lineItems,
   };
 }

@@ -13,10 +13,12 @@ export function SourcePreviewPanel({
   token,
   documentId,
   compact = false,
+  page = 1,
 }: {
   token: string;
   documentId: string | null | undefined;
   compact?: boolean;
+  page?: number;
 }) {
   const [info, setInfo] = useState<DownloadUrlInfo | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
@@ -99,7 +101,7 @@ export function SourcePreviewPanel({
       {info.mimeType === "application/pdf" ? (
         <iframe
           title={`Preview ${info.fileName}`}
-          src={info.inlinePreviewUrl}
+          src={info.inlinePreviewUrl + "#page=" + page}
           style={{ width: "100%", height, border: "1px solid var(--border)", borderRadius: 10, background: "#ffffff" }}
         />
       ) : info.mimeType.startsWith("image/") ? (

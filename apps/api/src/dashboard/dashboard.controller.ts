@@ -6,19 +6,11 @@ import { CurrentPrincipal, RequirePermissions, RequireTenantScope } from "../com
 import type { AuthenticatedPrincipal } from "../common/auth.types.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 
-function money(amount: string): string {
-  const n = Number(amount);
-  return `$${(Number.isFinite(n) ? n : 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
+
 
 const OBLIGATION_STATE: Record<string, string> = { overdue: "overdue", due: "due soon", draft: "needs a date" };
 
-function fuelTitle(status: string, potential: string, verified: string): string {
-  if (status === "discrepancy_verified") return `Fuel overcharge confirmed: ${money(verified)}`;
-  if (status === "disputed") return `Fuel overcharge disputed with vendor: ${money(potential)}`;
-  if (status === "credit_requested") return `Fuel credit requested: ${money(potential)}`;
-  return Number(potential) > 0 ? `Possible fuel overcharge: ${money(potential)}` : "Fuel invoice does not match the delivery";
-}
+
 
 @ApiTags("Exception-First Owner Dashboard")
 @ApiBearerAuth()
@@ -154,18 +146,6 @@ export class DashboardController {
       .sort((a, b) => b.getTime() - a.getTime())[0];
 
     const requiresAttention = [
-      ...flaggedFuel.map((r) => {
-        const loc = locations.find((l) => l.id === r.locationId);
-        return {
-          moduleKey: "fuel_delivery",
-          targetType: "fuel_reconciliation",
-          targetId: r.id,
-          locationId: r.locationId,
-          locationCode: loc?.code ?? "ORG",
-          severity: r.status === "discrepancy_verified" ? "high" : "medium",
-          title: fuelTitle(r.status, r.potentialExposureAmount.toString(), r.verifiedDiscrepancyAmount.toString()),
-        };
-      }),
       ...obligations
         .filter((o) => o.status === "overdue" || o.status === "due" || o.status === "draft")
         .map((o) => {

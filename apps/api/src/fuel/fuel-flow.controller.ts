@@ -83,6 +83,20 @@ function parse<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, body: unknown): T
 export class FuelFlowController {
   constructor(@Inject(FuelFlowService) private readonly flow: FuelFlowService) {}
 
+  @RequirePermissions(PERMISSIONS.FUEL_WRITE)
+  @Post("loads/:id/receipt")
+  saveReceipt(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Param("id") id: string, @Body() body: unknown) {
+    const quantity = z.string().regex(/^\d+(?:\.\d{1,4})?$/).nullable().optional();
+    return this.flow.saveReceipt(principal, id, parse(z.object({
+      method: z.enum(["tank", "direct", "supplier_only"]),
+      basis: z.enum(["gross", "net", "unknown"]), confirmed: z.boolean(),
+      before: quantity, after: quantity, sales: quantity, measured: quantity, bolGross: quantity, bolNet: quantity,
+      source: z.string().min(1).max(500), notes: z.string().max(1000).optional(),
+    }).superRefine((v, ctx) => {
+      if (v.confirmed && (v.method === "supplier_only" || v.basis === "unknown" || (v.method === "direct" ? !v.measured : !v.before || !v.after || !v.sales))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Complete the measurement and confirm comparable volume basis" });
+    }), body));
+  }
+
   @RequirePermissions(PERMISSIONS.FUEL_READ)
   @Get("board")
   board(

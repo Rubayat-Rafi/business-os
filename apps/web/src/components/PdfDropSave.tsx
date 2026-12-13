@@ -83,6 +83,8 @@ export function PdfDropSave({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState("");
+  const [starts, setStarts] = useState("");
+  const [managed, setManaged] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [done, setDone] = useState<string[]>([]);
@@ -91,7 +93,7 @@ export function PdfDropSave({
     if (file.size > MAX_BYTES) throw new Error(`"${file.name}" is larger than 15 MB. Send a smaller copy or a photo.`);
     if (file.size === 0) throw new Error(`"${file.name}" is empty.`);
     const contentBase64 = await fileToBase64(file);
-    return apiRequest<PdfIntakeResult>("/intake/pdf-extract-save", {
+    const job = await apiRequest<{jobId:string}>("/intake/queue", {
       token,
       method: "POST",
       body: {
@@ -99,9 +101,18 @@ export function PdfDropSave({
         mimeType: inferMimeType(file),
         contentBase64,
         targetHint,
+        pageStarts: starts.split(",").map(s=>Number(s.trim())).filter(n=>Number.isInteger(n)&&n>0),
+        useManagedExtraction: managed,
         ...(locationId ? { locationId } : {}),
       },
     });
+    for (;;) {
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      const status=await apiRequest<{status:string;error?:string;result?:PdfIntakeResult}>(`/intake/queue/${job.jobId}`,{token});
+      setBusy(status.status === "queued" ? "File saved. Waiting to read..." : "File saved. Reading pages...");
+      if(status.result)return status.result;
+      if(status.status === "failed")throw new Error(status.error || "Reading failed. Original file retained.");
+    }
   }
 
   /** Each file becomes its own item in Inbox. Files are sent one at a time so a phone on a slow line keeps up. */
@@ -130,6 +141,10 @@ export function PdfDropSave({
 
   return (
     <div>
+      <div className="form-grid">
+        <label>New document starts on pages<input value={starts} onChange={e=>setStarts(e.target.value)} placeholder="Optional, e.g. 1, 4, 7" /><span className="hint">Leave blank to suggest invoice boundaries automatically. Continuations stay together.</span></label>
+        <label><input type="checkbox" checked={managed} onChange={e=>setManaged(e.target.checked)} /> Use configured cloud invoice reader<span className="hint">Sends the selected file to the configured provider. Charges may apply.</span></label>
+      </div>
       <div
         className={`upload-zone${dragging ? " dragging" : ""}`}
         onDragOver={(e) => {

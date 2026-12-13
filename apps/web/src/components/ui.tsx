@@ -12,8 +12,7 @@ export function pricePerGallon(value: string | number | null | undefined): strin
   if (value === null || value === undefined || value === "") return "";
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
-  const tenThousandths = Math.round(Math.abs(n) * 10000);
-  const digits = tenThousandths % 10 !== 0 ? 4 : tenThousandths % 100 !== 0 ? 3 : 2;
+  const digits = Math.max(2, Math.min(6, String(value).split(".")[1]?.replace(/0+$/, "").length ?? 0));
   return money(n, digits);
 }
 

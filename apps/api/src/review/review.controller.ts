@@ -1,3 +1,4 @@
+import { groupDocument, type DocumentReading } from "@businessos/integrations";
 import { convertToBaseEaches, normalizeFuelGrade, sameFuelGrade } from "@businessos/business-rules";
 import {
   BadRequestException,
@@ -249,6 +250,39 @@ export class ReviewController {
   }
 
   @RequirePermissions(PERMISSIONS.DOCUMENT_WRITE)
+  @Post(":id/regroup")
+  async regroup(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Param("id") id: string, @Body() body: unknown) {
+    const parsed = z.object({ starts: z.array(z.number().int().positive()).min(1) }).safeParse(body);
+    if (!parsed.success) throw new BadRequestException("Enter the first page of each document");
+    const task = await this.prisma.reviewTask.findFirst({ where: { id, ...this.visibleTasks(principal) }, include: { extractionRun: true } });
+    if (!task) throw new NotFoundException("Review not found");
+    const original = task.extractionRun.extractedPayload as Record<string, unknown>;
+    const pageReadings = original.pageReadings as DocumentReading["pageReadings"];
+    if (!pageReadings?.length) throw new BadRequestException("This file has no saved page text. Upload it with page boundaries.");
+    const starts = [...new Set(parsed.data.starts)].sort((a,b)=>a-b);
+    if (starts[0] !== 1 || starts.some(p => p > pageReadings.length)) throw new BadRequestException("Include page 1 and use existing page numbers");
+    const groups = groupDocument({ method: "pdf_text", text: "", pages: pageReadings.length, pageReadings, warnings: [], ocrConfidence: null }, starts);
+    const result = await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "DocumentVersion" WHERE id=${task.documentVersionId}::uuid FOR UPDATE`;
+      const siblings = await tx.reviewTask.findMany({ where: { organizationId: principal.organizationId!, documentVersionId: task.documentVersionId } });
+      if (siblings.some(t => t.status === "approved")) throw new ConflictException("An approved document cannot be regrouped");
+      await tx.reviewTask.updateMany({ where: { documentVersionId: task.documentVersionId, organizationId: principal.organizationId!, status: "pending_review" }, data: { status: "rejected", reviewNotes: "Replaced by corrected page grouping" } });
+      const ids = [];
+      for (const g of groups) {
+        const category = g.kind === "other" || g.kind === "bill" ? "general_document" : g.kind;
+        const data = { ...(task.proposedData as Record<string, unknown>), category, sourcePages:g.pages, fields:g.fields, lineItems:g.lineItems, warnings:g.warnings, textPreview:g.text.slice(0,6000) };
+        // Remove flat values and previous corrections belonging to a different page group.
+        for (const key of ["invoiceNumber","vendor","total","amount","deliveryReference","quantityGallons","quotedUnitPrice","fuelLines","receiptLines","quantityCases","sku","dueDate"]) delete data[key as keyof typeof data];
+        const created = await tx.reviewTask.create({data:{ organizationId:principal.organizationId!,documentVersionId:task.documentVersionId,extractionRunId:task.extractionRunId,targetModuleKey:category==="fuel_invoice"||category==="fuel_delivery"||category==="inventory_receipt"?category:"document",status:"pending_review",proposedData:data as unknown as Prisma.InputJsonValue }});
+        ids.push(created.id);
+      }
+      return ids;
+    });
+    await this.audit.record({organizationId:principal.organizationId!,actorUserId:principal.userId,action:"review_task.regrouped",targetType:"review_task",targetId:id,correlationId:principal.correlationId,metadata:{starts,reviewIds:result}});
+    return { reviewIds:result };
+  }
+
+  @RequirePermissions(PERMISSIONS.DOCUMENT_WRITE)
   @Post(":id/approve")
   async approveTask(
     @CurrentPrincipal() principal: AuthenticatedPrincipal,
@@ -304,6 +338,7 @@ export class ReviewController {
       const location = await this.prisma.location.findFirst({ where: { id: selectedLocation, organizationId: orgId } });
       if (!allowed || !location) throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "You do not have access to this store" });
     }
+    if (!selectedLocation) throw new BadRequestException("Choose and verify the receiving store");
     const documentId = initialTask.documentVersion.documentId;
 
     // Claim the task first, so two people pressing Approve post it once.

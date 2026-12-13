@@ -5,3 +5,4 @@ export * from "./obligations.js";
 export * from "./inventory.js";
 export * from "./workforce.js";
 export * from "./fuel-prices.js";
+export * from "./receipt.js";

@@ -18,6 +18,8 @@ export const STANDARD_FUEL_GRADES = ["Regular", "Midgrade", "Premium", "Diesel",
 /** Returns the standard grade name, or the trimmed input when the grade is not recognized. */
 export function normalizeFuelGrade(value: string | null | undefined): string {
   const text = (value ?? "").trim();
+  if (/non[ -]?ethanol|ethanol[ -]?free|\be[ -]?0\b/i.test(text)) return /prem|9[1-4]/i.test(text) ? "Premium non-ethanol" : "Regular non-ethanol";
+  if (/dyed/i.test(text) && /diesel|dsl/i.test(text)) return "Dyed diesel";
   if (!text) return "";
   for (const { grade, pattern } of GRADE_PATTERNS) {
     if (pattern.test(text)) return grade;
@@ -70,7 +72,7 @@ export function findPriceDateMatch(input: {
   dayPrices: DayPrice[];
   tolerancePerGallon?: string;
 }): PriceDateMatch | null {
-  const scale = 4;
+  const scale = 6;
   const target = parseDecimalScaled(input.invoicedUnitPrice, scale);
   const tolerance = parseDecimalScaled(input.tolerancePerGallon ?? "0.0005", scale);
   const matches = input.dayPrices
@@ -113,7 +115,8 @@ export interface FuelLineCheckResult {
  * The two parts add up to the full subtotal difference, so nothing is counted twice.
  */
 export function checkFuelInvoiceLine(input: FuelLineCheckInput): FuelLineCheckResult {
-  const scale = 4;
+  const scale = 6;
+  const display = (n: bigint) => formatDecimalScaled(n, 6).replace(/(\.\d{4})00$/, "$1");
   const zero = "0.0000";
   const empty = {
     pricePerGallonDifference: zero,
@@ -123,7 +126,7 @@ export function checkFuelInvoiceLine(input: FuelLineCheckInput): FuelLineCheckRe
     totalDifference: zero,
   };
   if (!input.deliveredGallons) return { outcome: "no_delivery", ...empty };
-  if (!input.deliveryDayPrice) return { outcome: "no_day_price", ...empty };
+  if (!input.deliveryDayPrice) return { outcome: "no_day_price", ...empty, gallonDifference: display(parseDecimalScaled(input.invoicedGallons, scale) - parseDecimalScaled(input.deliveredGallons, scale)) };
 
   const dayPrice = parseDecimalScaled(input.deliveryDayPrice, scale);
   const billedPrice = parseDecimalScaled(input.invoicedUnitPrice, scale);
@@ -142,10 +145,10 @@ export function checkFuelInvoiceLine(input: FuelLineCheckInput): FuelLineCheckRe
   const outcome = absTotal <= allowed ? "matches" : total > 0n ? "overcharged" : "undercharged";
   return {
     outcome,
-    pricePerGallonDifference: formatDecimalScaled(perGallon, scale),
-    priceDifferenceAmount: formatDecimalScaled(priceAmount, scale),
-    gallonDifference: formatDecimalScaled(gallonDiff, scale),
-    gallonDifferenceAmount: formatDecimalScaled(gallonAmount, scale),
-    totalDifference: formatDecimalScaled(total, scale),
+    pricePerGallonDifference: display(perGallon),
+    priceDifferenceAmount: display(priceAmount),
+    gallonDifference: display(gallonDiff),
+    gallonDifferenceAmount: display(gallonAmount),
+    totalDifference: display(total),
   };
 }

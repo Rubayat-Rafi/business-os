@@ -1,3 +1,4 @@
+import { InvoiceLinesEditor } from "../components/InvoiceLinesEditor.tsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
@@ -169,6 +170,7 @@ interface Draft {
   fuelLines: FuelLine[];
   receiptLines: ReceiptLine[];
   notes: string;
+  extractedLines?: FoundLine[];
 }
 
 type LocationRow = { id: string; code: string; name: string };
@@ -285,6 +287,7 @@ function toProposed(base: Record<string, unknown>, d: Draft): Record<string, unk
   next.amount = (d.values.total ?? "").trim();
   next.dueDate = keys.some((k) => k.key === "dueDate") ? (d.values.dueDate ?? "").trim() : "";
   next.fields = fields;
+  if (d.extractedLines) next.lineItems = d.extractedLines;
   next.category = d.kind;
   next.locationId = d.locationId || base.locationId;
   next.locationChosen = d.locationChosen;
@@ -461,7 +464,10 @@ export function ReviewCenterView({
 
   const p = active?.proposedData ?? {};
   const warnings = Array.isArray(p.warnings) ? (p.warnings as unknown[]).map(str).filter(Boolean) : [];
+  const [boundaries,setBoundaries] = useState("");
+  const [uploadStore,setUploadStore] = useState("");
   const readMethod = str(p.readMethod);
+  const sourcePages = Array.isArray(p.sourcePages) ? p.sourcePages.join(", ") : "";
   const ocr = typeof p.ocrConfidence === "number" ? Math.round(p.ocrConfidence as number) : null;
   const otherLines = linesOf(p).filter((l) => !l.fuelGrade && !l.productCode);
 
@@ -477,10 +483,11 @@ export function ReviewCenterView({
         </div>
       </div>
 
+      {!selectedLocationId && <label>Receiving store<select value={uploadStore} onChange={e=>setUploadStore(e.target.value)}><option value="">Choose a store</option>{locations.map(l=><option key={l.id} value={l.id}>{storeLabel(l)}</option>)}</select></label>}
       <PdfDropSave
         token={token}
         targetHint="auto"
-        locationId={selectedLocationId || undefined}
+        locationId={selectedLocationId || uploadStore || undefined}
         title="Upload receipts, invoices, bills or photos"
         subtitle="A PDF, a phone photo (iPhone photos too), a scan, or a text or CSV file. Up to 15 MB each, several at once. Photos are read on this server."
         onCompleted={(res) => {
@@ -491,6 +498,8 @@ export function ReviewCenterView({
         }}
       />
 
+      {active && editable && <details><summary>Correct the document grouping</summary><p>Enter the starting page of every document, including 1. This replaces unapproved reviews and their corrections for this file.</p><input aria-label="Document starting pages" value={boundaries} onChange={e=>setBoundaries(e.target.value)} placeholder="1, 4, 7" /><button type="button" className="btn" onClick={async()=>{try{setBusy(true);const res=await apiRequest<{reviewIds:string[]}>(`/review/tasks/${active.id}/regroup`,{token,method:"POST",body:{starts:boundaries.split(",").map(s=>Number(s.trim()))}});await refresh(res.reviewIds[0]);}catch(e){setError(errorText(e));}finally{setBusy(false);}}}>Apply grouping</button></details>}
+      {sourcePages && <p className="hint">Current review covers original page(s) {sourcePages}. Verify the document boundary against the preview.</p>}
       {message && (
         <div role="status" className="alert-banner ok">
           <span style={{ flex: 1 }}>{message.text}</span>
@@ -573,7 +582,7 @@ export function ReviewCenterView({
 
             <div className="review-layout">
               <div>
-                <SourcePreviewPanel token={token} documentId={active.documentVersion.documentId} />
+                <SourcePreviewPanel token={token} documentId={active.documentVersion.documentId} page={Number((p.sourcePages as number[] | undefined)?.[0] ?? 1)} />
               </div>
 
               <div className="stack" style={{ alignContent: "start" }}>
@@ -816,6 +825,7 @@ export function ReviewCenterView({
                   />
                 </label>
 
+                <InvoiceLinesEditor key={active.id} value={linesOf(p)} disabled={!editable} onChange={items => setDraft({ ...draft, extractedLines: items })} />
                 {editable ? (
                   <div className="row">
                     <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void approve()}>

@@ -1,3 +1,5 @@
+import { PriceNoticePaste } from "./PriceNoticePaste.tsx";
+import { FuelDifferences, type MeasurementLine } from "./FuelDifferences.tsx";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, ChevronDown, ChevronRight, ExternalLink, FileText, Image, Plus, RefreshCw, Tag, Trash2, Truck, Upload } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
@@ -51,6 +53,8 @@ interface BoardLine {
     confirmedOvercharge: string;
     recovered: string;
   } | null;
+  receipt?: MeasurementLine["receipt"];
+  receiptComparison?: MeasurementLine["receiptComparison"];
   state: LineState;
 }
 
@@ -132,7 +136,7 @@ const ATTENTION: LineState[] = [
 ];
 const DONE: LineState[] = ["matches", "billed_less", "resolved", "credit_received"];
 
-const GRADES = ["Regular", "Midgrade", "Premium", "Diesel", "E85", "Kerosene"];
+const GRADES = ["Regular", "Midgrade", "Premium", "Premium non-ethanol", "Regular non-ethanol", "Dyed diesel", "Diesel", "E85", "Kerosene"];
 
 type Filter = "all" | "attention" | "waiting" | "done";
 
@@ -169,7 +173,7 @@ export function FuelView({
   selectedLocationId: string;
   selectedRecordId: string;
 }) {
-  const [tab, setTab] = useState<"loads" | "prices">("loads");
+  const [tab, setTab] = useState<"loads" | "prices" | "differences">("differences");
   const [board, setBoard] = useState<Board | null>(null);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
@@ -318,6 +322,7 @@ export function FuelView({
       )}
 
       <div className="segmented" role="tablist">
+        <button type="button" role="tab" className={tab === "differences" ? "active" : ""} onClick={() => setTab("differences")}>Gallons received</button>
         <button type="button" role="tab" className={tab === "loads" ? "active" : ""} onClick={() => setTab("loads")}>
           Deliveries and invoices
         </button>
@@ -326,7 +331,7 @@ export function FuelView({
         </button>
       </div>
 
-      {tab === "prices" ? (
+      {tab === "differences" ? <FuelDifferences loads={board?.loads ?? []} token={token} onChanged={() => void load()} /> : tab === "prices" ? (
         <DayPricesPanel
           token={token}
           locations={locations}
@@ -810,7 +815,7 @@ function Figure({ label, value, sub, href, alert }: { label: string; value: stri
 
 function validAmount(v: string): boolean {
   const t = v.replace(/[$,\s]/g, "");
-  return /^\d+(?:\.\d{1,4})?$/.test(t) && Number(t) > 0;
+  return /^\d+(?:\.\d{1,6})?$/.test(t) && Number(t) > 0;
 }
 
 function fixedAmount(v: string): string {
@@ -1245,7 +1250,7 @@ function InvoiceSheet({
       if (!validAmount(l.unitPrice)) return setError(`${l.grade}: enter the price per gallon on the invoice.`);
     }
     for (const [label, v] of [["Taxes", taxes], ["Freight", freight], ["Fees", fees], ["Total", total]] as const) {
-      if (v.trim() && !/^-?\d+(?:\.\d{1,4})?$/.test(cleanNumber(v))) return setError(`${label} is not a number.`);
+      if (v.trim() && !/^-?\d+(?:\.\d{1,6})?$/.test(cleanNumber(v))) return setError(`${label} is not a number.`);
     }
     setSaving(true);
     try {
@@ -1482,6 +1487,7 @@ function DayPriceForm({
 
   return (
     <div className="stack">
+      <PriceNoticePaste onRead={(d,e)=>{if(d)setDate(d);if(e.length)setEntries(e);}} />
       {error && (
         <div role="alert" className="alert-banner error" style={{ margin: 0 }}>
           {error}

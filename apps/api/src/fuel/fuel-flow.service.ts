@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import {
   businessDate,
+  receiptComparison,
+  type ReceiptMeasurement,
   checkFuelInvoiceLine,
   daysBetween,
   findPriceDateMatch,
@@ -110,7 +112,7 @@ const REVIEWED: ReadonlySet<FuelAuditStatus> = new Set<FuelAuditStatus>([
 const DEFAULT_TOLERANCE = "0.0050";
 const ZERO = "0.0000";
 
-const AMOUNT = /^-?\d+(?:\.\d{1,4})?$/;
+const AMOUNT = /^-?\d+(?:\.\d{1,6})?$/;
 
 function cleanAmount(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
@@ -122,13 +124,13 @@ function cleanAmount(value: string | null | undefined): string | null {
 
 /** The database returns 3 for 3.0000. Prices are compared and shown with four decimals. */
 function fixed4(value: string): string {
-  return formatDecimalScaled(parseDecimalScaled(value, 4), 4);
+  return formatDecimalScaled(parseDecimalScaled(value, 6), 6);
 }
 
 function addAmounts(values: Array<string | null | undefined>): string {
   let sum = 0n;
-  for (const v of values) if (v) sum += parseDecimalScaled(v, 4);
-  return formatDecimalScaled(sum, 4);
+  for (const v of values) if (v) sum += parseDecimalScaled(v, 6);
+  return formatDecimalScaled(sum >= 0n ? (sum + 50n) / 100n : -((-sum + 50n) / 100n), 4);
 }
 
 /** A date-only value is stored at noon UTC, so its UTC date is the same day in every US time zone. */
@@ -163,7 +165,7 @@ export function formatMoney(value: string | null | undefined): string {
 /** Prices per gallon keep up to four decimals ($2.4875) but never fewer than two. */
 export function formatPrice(value: string | null | undefined): string {
   const n = Math.abs(Number(value ?? 0));
-  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
 }
 
 function formatGallons(value: string | null | undefined): string {
@@ -191,7 +193,7 @@ export function explainCheck(input: {
   }
   const day = input.deliveryDate ? shortDate(input.deliveryDate) : "the delivery day";
   const parts: string[] = [];
-  const perGallon = parseDecimalScaled(result.pricePerGallonDifference, 4);
+  const perGallon = parseDecimalScaled(result.pricePerGallonDifference, 6);
   if (perGallon === 0n) {
     parts.push(`Billed at ${formatPrice(input.invoicedUnitPrice)} a gallon, the ${day} price.`);
   } else {
@@ -206,7 +208,7 @@ export function explainCheck(input: {
       `That is ${formatPrice(result.pricePerGallonDifference)} a gallon ${perGallon > 0n ? "more" : "less"}: ${formatMoney(result.priceDifferenceAmount)}.`,
     );
   }
-  const gallonDiff = parseDecimalScaled(result.gallonDifference, 4);
+  const gallonDiff = parseDecimalScaled(result.gallonDifference, 6);
   if (gallonDiff !== 0n) {
     parts.push(
       `Billed for ${formatGallons(result.gallonDifference)} gallons ${gallonDiff > 0n ? "more" : "fewer"} than delivered: ${formatMoney(result.gallonDifferenceAmount)}.`,
@@ -319,7 +321,7 @@ export class FuelFlowService {
     const seen = new Set<string>();
     for (const l of lines) {
       if (!l.grade) throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: "Every line needs a fuel grade" });
-      if (!l.gallons || parseDecimalScaled(l.gallons, 4) <= 0n) {
+      if (!l.gallons || parseDecimalScaled(l.gallons, 6) <= 0n) {
         throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: `${l.grade}: enter the gallons delivered` });
       }
       if (seen.has(l.grade.toLowerCase())) {
@@ -444,28 +446,11 @@ export class FuelFlowService {
       })
     ).filter((d) => !params.exclude.has(d.id) && sameFuelGrade(d.fuelGrade, params.grade));
 
-    const gallons = parseDecimalScaled(params.gallons, 4);
-    const closest = <T extends { quantityGallons: Prisma.Decimal; deliveryTimestamp: Date }>(rows: T[]) =>
-      rows.sort((a, b) => {
-        const ga = parseDecimalScaled(a.quantityGallons.toString(), 4) - gallons;
-        const gb = parseDecimalScaled(b.quantityGallons.toString(), 4) - gallons;
-        const da = ga < 0n ? -ga : ga;
-        const db = gb < 0n ? -gb : gb;
-        if (da !== db) return da < db ? -1 : 1;
-        return b.deliveryTimestamp.getTime() - a.deliveryTimestamp.getTime();
-      })[0] ?? null;
-
-    if (params.ticket) {
-      const key = ticketKey(params.ticket);
-      const byTicket = candidates.filter((d) => key && ticketKey(d.bolReference) === key);
-      if (byTicket.length > 0) return closest(byTicket);
-    }
-    let pool = candidates.filter((d) => !params.supplierId || !d.supplierId || d.supplierId === params.supplierId);
-    if (params.deliveryDate) {
-      const sameDay = pool.filter((d) => businessDate(d.deliveryTimestamp, d.location.timezone) === params.deliveryDate);
-      if (sameDay.length > 0) pool = sameDay;
-    }
-    return closest(pool);
+    // Quantity similarity cannot establish identity when investigating a short delivery.
+    if (!params.locationId || !params.ticket || !params.supplierId) return null;
+    const key = ticketKey(params.ticket);
+    const exact = candidates.filter(d => ticketKey(d.bolReference) === key && d.supplierId === params.supplierId);
+    return exact.length === 1 ? exact[0]! : null;
   }
 
   async enterInvoice(principal: AuthenticatedPrincipal, input: EnterInvoiceInput) {
@@ -485,15 +470,15 @@ export class FuelFlowService {
       const gallons = cleanAmount(l.gallons);
       const unitPrice = cleanAmount(l.unitPrice);
       if (!grade) throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: "Every line needs a fuel grade" });
-      if (!gallons || parseDecimalScaled(gallons, 4) <= 0n) {
+      if (!gallons || parseDecimalScaled(gallons, 6) <= 0n) {
         throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: `${grade}: enter the gallons billed` });
       }
-      if (!unitPrice || parseDecimalScaled(unitPrice, 4) <= 0n) {
+      if (!unitPrice || parseDecimalScaled(unitPrice, 6) <= 0n) {
         throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: `${grade}: enter the price per gallon` });
       }
       const amount =
         cleanAmount(l.amount ?? null) ??
-        formatDecimalScaled(multiplyScaled(parseDecimalScaled(gallons, 4), parseDecimalScaled(unitPrice, 4), 4), 4);
+        formatDecimalScaled(multiplyScaled(parseDecimalScaled(gallons, 6), parseDecimalScaled(unitPrice, 6), 6), 6);
       return { grade, gallons, unitPrice, amount, ticket: l.ticket?.trim() || null };
     });
 
@@ -547,8 +532,8 @@ export class FuelFlowService {
     const discounts = cleanAmount(input.discounts ?? null) ?? ZERO;
     const linesTotal = addAmounts(lines.map((l) => l.amount));
     const computedTotal = formatDecimalScaled(
-      parseDecimalScaled(addAmounts([linesTotal, taxes, freight, fees]), 4) - parseDecimalScaled(discounts, 4),
-      4,
+      parseDecimalScaled(addAmounts([linesTotal, taxes, freight, fees]), 6) - parseDecimalScaled(discounts, 6),
+      6,
     );
     const total = cleanAmount(input.total ?? null) ?? computedTotal;
 
@@ -692,6 +677,9 @@ export class FuelFlowService {
       });
       if (!delivery) throw new NotFoundException({ code: ERROR_CODES.RESOURCE_NOT_FOUND, message: "Delivery not found" });
       this.assertLocation(principal, delivery.locationId);
+      if (line.invoice.locationId && line.invoice.locationId !== delivery.locationId) throw new BadRequestException("Invoice and delivery belong to different stores");
+      if (!sameFuelGrade(line.fuelGrade, delivery.fuelGrade)) throw new BadRequestException("Fuel products do not match");
+      if (line.invoice.supplierId && delivery.supplierId !== line.invoice.supplierId) throw new BadRequestException("Suppliers do not match");
       if (delivery.allocations.some((a) => a.invoiceLineId !== lineId)) {
         throw new ConflictException({ code: ERROR_CODES.CONFLICT_DUPLICATE_KEY, message: "That delivery is already on another invoice" });
       }
@@ -817,7 +805,7 @@ export class FuelFlowService {
           : null;
 
       const result = checkFuelInvoiceLine({
-        deliveredGallons: delivery ? delivery.quantityGallons.toString() : null,
+        deliveredGallons: delivery ? receiptComparison((evidenceOf(delivery.customFields).receipt ?? null) as ReceiptMeasurement | null, line.invoicedQuantity.toString()).received : null,
         deliveryDayPrice,
         invoicedGallons: line.invoicedQuantity.toString(),
         invoicedUnitPrice: line.invoicedUnitPrice.toString(),
@@ -904,27 +892,9 @@ export class FuelFlowService {
       const openTask = await this.prisma.taskItem.findFirst({
         where: { organizationId: orgId, targetType: "fuel_reconciliation", targetId: rec.id, status: { in: ["open", "in_progress"] } },
       });
-      if (result.outcome === "overcharged") {
-        const title = `${contract ? "Fuel overcharge" : "Possible fuel overcharge"}: ${formatMoney(over)} on invoice ${invoice.invoiceNumber} (${line.fuelGrade})`;
-        if (openTask) {
-          await this.prisma.taskItem.update({ where: { id: openTask.id }, data: { title } });
-        } else {
-          await this.prisma.taskItem.create({
-            data: {
-              organizationId: orgId,
-              locationId,
-              moduleKey: "fuel_delivery",
-              targetType: "fuel_reconciliation",
-              targetId: rec.id,
-              title,
-              severity: contract ? "high" : "medium",
-              status: "open",
-            },
-          });
-        }
-      } else if (openTask) {
-        await this.prisma.taskItem.update({ where: { id: openTask.id }, data: { status: "resolved" } });
-      }
+      // Differences are displayed in the board. Do not generate urgent tasks.
+      if (openTask) await this.prisma.taskItem.update({ where: { id: openTask.id }, data: { status: "resolved" } });
+
     }
 
     const worst: FuelAuditStatus = (
@@ -932,6 +902,21 @@ export class FuelFlowService {
     ).find((s) => statuses.includes(s)) ?? "needs_review";
     await this.prisma.supplierInvoice.update({ where: { id: invoice.id }, data: { status: worst } });
     return worst;
+  }
+
+  async saveReceipt(principal: AuthenticatedPrincipal, id: string, input: ReceiptMeasurement) {
+    const row = await this.prisma.fuelDelivery.findFirst({ where: { id, organizationId: principal.organizationId! } });
+    if (!row) throw new NotFoundException("Delivery not found");
+    this.assertLocation(principal, row.locationId);
+    receiptComparison(input, null);
+    if (input.confirmed && (input.basis === "unknown" || !input.source.trim())) throw new BadRequestException("Confirm the volume basis and source");
+    const updated = await this.prisma.fuelDelivery.update({
+      where: { id }, data: { customFields: { ...evidenceOf(row.customFields), receipt: { ...input, recordedBy: principal.userId, recordedAt: new Date().toISOString() } } as Prisma.InputJsonValue },
+    });
+    await this.audit.record({ organizationId: principal.organizationId!, actorUserId: principal.userId, action: "fuel.receipt.corrected", targetType: "fuel_delivery", targetId: id, correlationId: principal.correlationId, metadata: { before: evidenceOf(row.customFields).receipt ?? null, after: input } });
+    const allocations = await this.prisma.deliveryInvoiceAllocation.findMany({where:{organizationId:principal.organizationId!,fuelDeliveryId:id},include:{invoiceLine:true}});
+    for (const invoiceId of new Set(allocations.map(a=>a.invoiceLine.supplierInvoiceId))) await this.runChecks(principal,invoiceId);
+    return updated;
   }
 
   async getInvoice(principal: AuthenticatedPrincipal, invoiceId: string) {
@@ -1024,6 +1009,8 @@ export class FuelFlowService {
         deliveryId: d?.id ?? null,
         grade: d?.fuelGrade ?? invoiceLine?.fuelGrade ?? "",
         deliveredGallons: d?.quantityGallons.toString() ?? null,
+        receipt: d ? evidenceOf(d.customFields).receipt ?? null : null,
+        receiptComparison: receiptComparison(d ? (evidenceOf(d.customFields).receipt ?? null) as ReceiptMeasurement | null : null, invoiceLine?.invoicedQuantity.toString() ?? null),
         dayPrice,
         dayPriceSource: d?.quotedUnitPrice
           ? { kind: "entered_with_delivery", name: null, url: null }
@@ -1246,7 +1233,7 @@ export class FuelFlowService {
       throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: "Enter at least one grade and price" });
     }
     for (const e of entries) {
-      if (parseDecimalScaled(e.price!, 4) <= 0n || parseDecimalScaled(e.price!, 4) > parseDecimalScaled("20", 4)) {
+      if (parseDecimalScaled(e.price!, 6) <= 0n || parseDecimalScaled(e.price!, 6) > parseDecimalScaled("20", 6)) {
         throw new BadRequestException({ code: ERROR_CODES.VALIDATION_FAILED, message: `${e.grade}: the price per gallon looks wrong` });
       }
     }
