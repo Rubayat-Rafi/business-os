@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { INestApplication } from "@nestjs/common";
 import request from "supertest";
 import fs from "node:fs/promises";
@@ -216,6 +216,73 @@ describe("Fuel flow: log delivery, add invoice, check each grade against the del
       .expect(400);
     expect(String(upload.body.message)).toContain("Choose the store");
 
+  });
+
+  it("uses OpenAI only with opt-in, records usage and regroups from saved evidence without another request", async () => {
+    const pages = [1, 2].map(page => ({
+      page, startsDocument: true, kind: "inventory_receipt", warnings: [],
+      fields: [{key: "invoiceNumber", label: "Invoice", value: "000" + page, evidence: "Invoice 000" + page}],
+      lineItems: [{description: "Credit", amount: "-7.96", quantity: null, unit: null, unitPrice: null,
+        fuelGrade: null, productCode: null, evidence: "Credit -7.96"}],
+    }));
+    const mock = vi.fn().mockImplementation(async () => Response.json({
+      status: "completed", usage: { input_tokens: 1723, output_tokens: 509 },
+      output: [{type:"message",content:[{type:"output_text",text:JSON.stringify({pages})}]}],
+    }));
+    vi.stubGlobal("fetch", mock);
+    vi.stubEnv("OPENAI_API_KEY", "synthetic-key");
+    vi.stubEnv("DOCUMENT_EXTRACTION_PROVIDER", "openai");
+    vi.stubEnv("DOCUMENT_EXTRACTION_DAILY_PAGE_LIMIT", "4");
+    try {
+      // Minimal two-page PDF generated in memory. No customer documents or external network.
+      const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        ...Array(2).fill("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>")];
+      let pdf = "%PDF-1.4\n";
+      let xref = "xref\n0 5\n0000000000 65535 f \n";
+      objects.forEach((obj, i) => {
+        xref += String(pdf.length).padStart(10, "0") + " 00000 n \n";
+        pdf += `${i+1} 0 obj\n${obj}\nendobj\n`;
+      });
+      pdf += xref + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + pdf.length + "\n%%EOF";
+      const body = {fileName:"private.pdf", mimeType:"application/pdf", contentBase64:Buffer.from(pdf).toString("base64"),
+        useOpenAI:true, locationId:storeA, pageStarts:[1]};
+      const upload = (overrides = {}) => auth(api().post("/api/v1/intake/pdf-extract-save")).send({...body,...overrides});
+      const info = await auth(api().get("/api/v1/intake/reader")).expect(200);
+      expect(info.body).toEqual({openAIConfigured:true});
+      await upload({pageStarts:[3]}).expect(400);
+      await upload({useOpenAI:false, mimeType:"text/plain", fileName:"local.txt",contentBase64:Buffer.from("private local note").toString("base64")}).expect(201);
+      expect(mock).not.toHaveBeenCalled();
+      const saved = (await upload().expect(201)).body;
+      expect(saved.extracted.readMethod).toBe("openai");
+      expect(saved.extracted.sourcePages).toEqual([1,2]);
+      expect(saved.extracted.lineItems[0].amount).toBe("-7.96");
+      const [url, options] = mock.mock.calls[0]!;
+      expect(url).toBe("https://api.openai.com/v1/responses");
+      const req = JSON.parse(options.body);
+      expect(req.store).toBe(false);
+      expect(req.text.format.strict).toBe(true);
+      expect(req.input[0].content[0]).toEqual({type:"input_file",filename:"upload.pdf",file_data:"data:application/pdf;base64,"+body.contentBase64,detail:"high"});
+      const usage = await dbHarness.prisma.modelUsage.findFirst({where:{providerName:"openai", inputTokens:1723}});
+      expect(usage?.outputTokens).toEqual(509);
+      const task = await dbHarness.prisma.reviewTask.findUniqueOrThrow({ where:{id:saved.savedTargetId} });
+      expect(task.status).toBe("pending_review");
+      expect((await upload().expect(201)).body.duplicate).toBe(true);
+      const grouped = await auth(api().post(`/api/v1/review/tasks/${task.id}/regroup`)).send({starts:[1,2]}).expect(201);
+      const second = await dbHarness.prisma.reviewTask.findUniqueOrThrow({where:{id:grouped.body.reviewIds[1]}});
+      expect(second.proposedData).toMatchObject({sourcePages:[2],fields:[{value:"0002",evidence:"Page 2 · Invoice 0002"}]});
+      expect(mock).toHaveBeenCalledTimes(1);
+      pages.pop();
+      const failed = (await upload({locationId:storeB}).expect(201)).body;
+      expect(failed.summaryMessage).toContain("incomplete");
+      expect(failed.extracted.readMethod).not.toBe("openai");
+      expect(failed.savedTargetType).toBe("review_task");
+      const capped = (await upload({contentBase64:Buffer.from(pdf+"\n").toString("base64")}).expect(201)).body;
+      expect(capped.summaryMessage).toContain("Daily OpenAI page limit");
+      expect(mock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("saves queued uploads and produces separate drafts without cloud calls", async () => {

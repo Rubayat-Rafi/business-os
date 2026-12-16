@@ -168,6 +168,8 @@ const PAIR_PATTERN = /([A-Za-z][A-Za-z0-9#./&'()\- ]{1,40}?)\s*:\s*(.*?)(?=\s+[A
 const ID_WITHOUT_COLON =
   /\b(invoice|inv|bol|bill of lading|ticket|account|acct|customer|po|license|licence|permit|load|manifest)\s*(?:no\.?|number|num|#)\s*:?\s*([A-Z0-9][A-Z0-9\-/]{2,})/gi;
 
+const INVOICE_HYPHEN = /\b(?:invoice)\s*-\s*([A-Z0-9][A-Z0-9\-/]{2,})/gi;
+
 /** "Invoice Date 12/15/2026", "Total Due $15,678.60" without a colon. */
 const KNOWN_WITHOUT_COLON =
   /\b(invoice date|delivery date|due date|payment due|expiration date|expires|ship date|issue date|total due|amount due|balance due|grand total|invoice total|subtotal|sales tax)\s+(\$?[\d,]+(?:\.\d+)?|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|20\d{2}-\d{1,2}-\d{1,2})/gi;
@@ -234,7 +236,53 @@ function fuelLineItem(line: string): FoundLineItem | null {
 
 const PRODUCT_UNIT = /\b(cs|case|cases|ea|each|pk|pack|packs|bx|box|boxes|btl|bottles?|cans?|units?|ctn|cartons?|dz|dozen)\b/i;
 
+function markdownTableProductItem(line: string): FoundLineItem | null {
+  const cells = line.trim().slice(1, -1).split("|").map((c) => c.trim());
+  if (cells.length < 3) return null;
+  if (/\b(total|subtotal|tax|balance|amount due|freight|discount|change|cash|visa|mastercard|payment|gallonage|sales summary|sales information|gross amount|invoice amount|due date)\b/i.test(line)) {
+    return null;
+  }
+
+  const moneyCells = cells
+    .map((c) => (/^\(?-?\$?\s*\d{1,3}(?:,\d{3})*\.\d{2}\)?$|^\(?-?\$?\s*\d+\.\d{2}\)?$/.test(c) ? parseNumber(c) : null))
+    .filter((v): v is string => v !== null);
+  if (moneyCells.length === 0) return null;
+
+  const codeCell = cells.find((c) => /^\d{8,14}$/.test(c) || /^[A-Z]{2,5}-[A-Z0-9-]{2,}$/.test(c));
+  const unitCell = cells.find((c) => PRODUCT_UNIT.test(c) && c.length <= 16);
+  const unitMatch = (unitCell ?? line).match(PRODUCT_UNIT);
+  const numericQtyCell = cells.find((c) => /^\d{1,4}(?:\.\d+)?$/.test(c) && c !== codeCell);
+
+  const textCells = cells.filter(
+    (c) =>
+      /[A-Za-z]{3}/.test(c) &&
+      c !== unitCell &&
+      !/^cost\s+\d/i.test(c) &&
+      !/^(rc|cs|ea|pk|bx|btl|lp)$/i.test(c),
+  );
+  const bestDescCell = textCells.sort((a, b) => b.length - a.length)[0] ?? "";
+  const description = bestDescCell.replace(/\s+/g, " ").trim();
+  if (!description) return null;
+
+  const amount = moneyCells[moneyCells.length - 1] ?? null;
+  const unitPrice = moneyCells.length >= 2 ? moneyCells[moneyCells.length - 2]! : null;
+  return {
+    description,
+    quantity: numericQtyCell ?? null,
+    unit: unitMatch?.[1]?.toLowerCase().replace(/^cases?$/, "case").replace(/^cs$/, "case") ?? null,
+    unitPrice,
+    amount,
+    fuelGrade: null,
+    productCode: codeCell ?? null,
+    evidence: line.trim(),
+  };
+}
+
 function productLineItem(line: string): FoundLineItem | null {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+    return markdownTableProductItem(trimmed);
+  }
   const tokens = [...line.matchAll(NUMBER_TOKEN)].map((m) => m[0]);
   if (tokens.length < 2) return null;
   const last = tokens[tokens.length - 1]!;
@@ -299,7 +347,13 @@ function suggestKind(text: string, fuelLines: number, productLines: number): Sug
 }
 
 export function findFields(text: string): FoundFields {
-  const lines = text.split(/\n/).map((l) => l.replace(/\f/g, "").trimEnd()).filter((l) => l.trim().length > 0);
+  const lines = text
+    .split(/\n/)
+    .map((l) => l.replace(/\f/g, "").replace(/^\s*#{1,6}\s+/, "").trimEnd())
+    .filter((l) => {
+      const t = l.trim();
+      return t.length > 0 && !/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(t);
+    });
   const fields: FoundField[] = [];
   const seen = new Set<string>();
   const add = (field: FoundField) => {
@@ -309,14 +363,15 @@ export function findFields(text: string): FoundFields {
   };
   const lineItems: FoundLineItem[] = [];
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
     const fuel = fuelLineItem(line);
     if (fuel) {
       lineItems.push(fuel);
       continue;
     }
 
-    const segments = line.split(/\s{3,}|\t+/).filter((s) => s.trim());
+    const segments = line.split(/\s{3,}|\t+|\s+\|\s+/).filter((s) => s.trim());
     let pairFound = false;
     for (const segment of segments) {
       for (const match of segment.matchAll(PAIR_PATTERN)) {
@@ -335,12 +390,35 @@ export function findFields(text: string): FoundFields {
       if (known) add({ key: known.key, label: `${match[1]} #`, value: match[2]!, type: "text", evidence: line.trim() });
       pairFound = true;
     }
+    for (const match of line.matchAll(INVOICE_HYPHEN)) {
+      add({ key: "invoiceNumber", label: "Invoice #", value: match[1]!, type: "text", evidence: line.trim() });
+      pairFound = true;
+    }
     for (const match of line.matchAll(KNOWN_WITHOUT_COLON)) {
       const known = knownLabel(match[1]!);
       if (!known) continue;
       const { value, type } = classifyValue(match[2]!, known.type);
       add({ key: known.key, label: match[1]!, value, type, evidence: line.trim() });
       pairFound = true;
+    }
+
+    if (!pairFound && !line.trim().startsWith("|")) {
+      const cleaned = cleanLabel(line);
+      const standalone = !/^(invoice|bill of lading|delivery ticket|ticket|receipt|statement|permit|license)$/i.test(cleaned)
+        ? knownLabel(cleaned)
+        : null;
+      const nextLine = lines[idx + 1]?.trim() ?? "";
+      const nextHasLabel =
+        nextLine.includes(":") ||
+        new RegExp(ID_WITHOUT_COLON.source, "i").test(nextLine) ||
+        new RegExp(KNOWN_WITHOUT_COLON.source, "i").test(nextLine);
+      if (standalone && nextLine && nextLine.length <= 48 && !nextHasLabel && !knownLabel(cleanLabel(nextLine)) && !nextLine.startsWith("|")) {
+        const { value, type } = classifyValue(nextLine, standalone.type);
+        if (value && (type !== "text" || /[A-Za-z0-9]{2}/.test(value))) {
+          add({ key: standalone.key, label: cleaned, value, type, evidence: `${line.trim()} ${nextLine}` });
+          pairFound = true;
+        }
+      }
     }
 
     if (!pairFound) {

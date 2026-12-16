@@ -1,65 +1,52 @@
 # BusinessOS
 
-Configurable, AI-assisted multi-location business operations and financial control platform.
+QuickBooks-inspired multi-location operations, fuel audit, and hybrid OCR bookkeeping platform.
 Authoritative specification: [BUSINESSOS_MASTER_SPEC_v1.1.md](./BUSINESSOS_MASTER_SPEC_v1.1.md).
 
-## Current Status
+## What Is Included
 
-Branch `redesign/simple-ui-fuel-first` holds the simple redesign and the fuel flow. `main` keeps the earlier version until the owner says development is complete.
-See [docs/DEVELOPMENT_CHECKLIST.md](./docs/DEVELOPMENT_CHECKLIST.md) for what is built and what still needs the owner's accounts.
-See [docs/DEVELOPER_HANDOFF.md](./docs/DEVELOPER_HANDOFF.md) for setup commands, receipt plans, screenshots and local verification scripts. All PDFs stay local and are excluded from Git.
+- **Receipts & OCR Bookkeeping (`Receipts & OCR` tab)**: Drop multi-page PDFs, thermal slips, or phone photos (`HEIC` supported). Runs Python Hybrid OCR (`Docling + RapidOCR` via `scripts/ocr_invoices.py`), `Fast Text` (`RapidOCR`), or **ChatGPT Vision (`OpenAI`)**, extracts editable columns & line items into PostgreSQL (`OcrRecord`), and posts verified bills/fuel/inventory straight to your books.
+- **ChatGPT-Connected Assistant (`Ask about your stores`)**: Answers operational questions grounded in live store records, fuel discrepancies, due bills, inventory, workforce shifts, and pending OCR receipts (`OPENAI_API_KEY` enables ChatGPT natural-language synthesis).
+- **QuickBooks-Style Visual Business Overview**: Interactive SVG Donut Breakdown, Store Comparison Bar Chart, Proportional Status Meter Bars, and one-click **`+ New`** workflow launcher.
+- **Zero PDFs Committed**: `.gitignore` excludes all `.pdf` files, `.venv-ocr/`, `.data/`, `.env`, and `_ocr_output/` directories so sensitive store documents stay local.
 
-The code is a `pnpm` monorepo with `apps/api`, `apps/worker`, `apps/web` and the shared packages under `packages/`.
-Data lives in PostgreSQL through Prisma (`prisma/schema.prisma`, SQL migrations, synthetic seed).
-Sign-in uses HMAC-signed bearer tokens and scrypt password hashes, and every request checks the company and store memberships.
-Files are kept in private storage with SHA-256 deduplication and signed download links.
-PDFs, scans and phone photos (HEIC included) are read on the server with OCR, and every value waits in Inbox for a person to check.
-Each fuel invoice line is checked against the price per gallon on the delivery date.
+## Quick Start (Local Windows / macOS / Linux)
 
-### See it on this computer
+### 1. Install Node & Python OCR dependencies
 ```bash
 pnpm install
+pnpm db:generate
+# Optional (recommended for local Hybrid PDF & Image OCR):
+# Windows:
+pnpm ocr:setup:win
+# Linux / macOS:
+./scripts/setup-ocr.sh
+```
+
+### 2. Run Locally (Zero-Docker Embedded PostgreSQL)
+```bash
 pnpm dev:preview
 ```
-This starts an embedded database, the API on port 3001 and the web app on port 5173, with synthetic data.
+- Web App: `http://localhost:5173/` (includes **Quick Dev Sign-In (Owner)** in dev mode)
+- API + Swagger: `http://localhost:3001/api/v1` (`/api/v1/docs`)
+- Dev seed account: `owner@starmike-synth.local` / `BusinessOS-Dev-2026!`
 
-## Quick Start
-
-### Option A: Zero-Docker Local Setup (Embedded PostgreSQL via PGlite)
-```bash
-pnpm install
-pnpm db:generate
-# Terminal 1: starts embedded PostgreSQL on 127.0.0.1:5432, runs migrations & seeds
-pnpm local:setup
-# Terminal 2:
-pnpm dev:api
-# Terminal 3:
-pnpm dev:worker
-# Terminal 4:
-pnpm dev:web
+To run locally with OpenAI / ChatGPT API enabled on Windows:
+```powershell
+node scripts/start-with-openai.mjs --restart
 ```
 
-### Option B: Docker Compose (PostgreSQL 16, Redis 7, MinIO)
-```bash
-cp .env.example .env
-docker compose -f infra/compose/docker-compose.yml up -d
-pnpm install
-pnpm db:generate
-pnpm db:migrate
-pnpm db:seed
-pnpm dev
-```
+## Production Hosting & Deployment
+
+See [docs/DEPLOYMENT_GUIDE.md](./docs/DEPLOYMENT_GUIDE.md) and [docs/DEVELOPER_HANDOFF.md](./docs/DEVELOPER_HANDOFF.md):
+- Single-container cloud deploy: `Dockerfile` + `render.yaml` (`SERVE_WEB=true`, automatic Prisma migrations, Python OCR, and OpenAI support).
+- Multi-service Docker Compose: `infra/deploy/compose.local.yml`.
 
 ## Verification Commands
 ```bash
-pnpm lint
+pnpm ocr:check
 pnpm typecheck
+pnpm lint
 pnpm test
 pnpm build
 ```
-
-## Synthetic Seed Accounts (Local Dev / Test Fixtures Only)
-Default password for all synthetic seed accounts: `BusinessOS-Dev-2026!`
-- Founder Platform Admin: `founder@businessos.local`
-- Tenant 1 (`Star Mike Enterprises`, synthetic stores): `owner@starmike-synth.local`, `manager@starmike-synth.local` (stores 1 and 2 only), `accountant@starmike-synth.local`, `employee@starmike-synth.local` (store 1, can log fuel deliveries and clock in)
-- Tenant 2 (`Harbor Convenience Partners (Synthetic)`): `owner@harbor-synth.local`, `manager@harbor-synth.local`

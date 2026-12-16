@@ -6,8 +6,9 @@
  */
 import { createRequire } from "node:module";
 import path from "node:path";
+import { readWithPythonOcr, resolvePythonOcrConfig, shouldUsePythonOcr } from "./python-ocr.js";
 
-export type ReadMethod = "pdf_text" | "pdf_ocr" | "image_ocr" | "plain_text" | "unreadable";
+export type ReadMethod = "pdf_text" | "pdf_ocr" | "image_ocr" | "plain_text" | "unreadable" | "openai";
 
 export interface DocumentReading {
   method: ReadMethod;
@@ -23,6 +24,7 @@ export interface ReadDocumentInput {
   mimeType: string;
   fileName: string;
   maxOcrPages?: number;
+  ocrMode?: "hybrid" | "docling" | "rapidocr";
 }
 
 const require = createRequire(import.meta.url);
@@ -202,6 +204,14 @@ export async function readDocument(input: ReadDocumentInput): Promise<DocumentRe
       }
       bytes = jpeg;
     }
+    const usePython = shouldUsePythonOcr();
+    if (usePython) {
+      try {
+        return await readWithPythonOcr({ bytes, mimeType: mime, fileName: input.fileName, mode: input.ocrMode });
+      } catch (err) {
+        if (resolvePythonOcrConfig().mode === "python") throw err;
+      }
+    }
     const prepared = await prepareImage(bytes);
     const { text, confidence } = await ocrImages([prepared]);
     return {
@@ -218,6 +228,19 @@ export async function readDocument(input: ReadDocumentInput): Promise<DocumentRe
       const text = decodeText(input.bytes);
       if (mostlyPrintable(text)) return { method: "plain_text", text: text.trim(), pages: 1, ocrConfidence: null, warnings: [] };
       return { method: "unreadable", text: "", pages: 0, ocrConfidence: null, warnings: ["This file is not a readable PDF."] };
+    }
+    if (shouldUsePythonOcr()) {
+      try {
+        return await readWithPythonOcr({
+          bytes: input.bytes,
+          mimeType: mime,
+          fileName: input.fileName,
+          maxPages: input.maxOcrPages,
+          mode: input.ocrMode,
+        });
+      } catch (err) {
+        if (resolvePythonOcrConfig().mode === "python") throw err;
+      }
     }
     const { getDocumentProxy, extractTextItems, renderPageAsImage } = await import("unpdf");
     const pdf = await getDocumentProxy(new Uint8Array(input.bytes));

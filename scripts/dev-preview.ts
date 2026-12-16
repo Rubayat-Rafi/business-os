@@ -42,56 +42,7 @@ async function main() {
     await runSeed(prisma);
   }
 
-  // Ensure a sample pending ReviewTask exists so Review Center showcases live extracted evidence
-  const reviewCount = await prisma.reviewTask.count();
-  if (reviewCount === 0) {
-    const summitOrg = await prisma.organization.findFirst({ where: { slug: "star-mike-synth" } });
-    const owner = await prisma.user.findFirst({ where: { email: "owner@starmike-synth.local" } });
-    if (summitOrg && owner) {
-      const doc = await prisma.document.create({
-        data: {
-          organizationId: summitOrg.id,
-          uploadedByUserId: owner.id,
-          documentType: "fuel_delivery",
-          title: "Sample BOL-2048 Regular 87 Terminal Load",
-          issuer: "Summit Petro Terminal",
-          status: "draft",
-          scopeType: "organization",
-        },
-      });
-      const ver = await prisma.documentVersion.create({
-        data: {
-          organizationId: summitOrg.id,
-          documentId: doc.id,
-          versionNumber: 1,
-          storageKey: `${summitOrg.id}/${doc.id}/v1-bol-2048.pdf`,
-          fileName: "bol-2048.pdf",
-          mimeType: "application/pdf",
-          sizeBytes: 1280,
-          sha256Hash: "preview-sample-sha256-bol2048",
-          sourceChannel: "email_forwarding",
-          createdByUserId: owner.id,
-        },
-      });
-      await prisma.processingJob.create({
-        data: {
-          organizationId: summitOrg.id,
-          documentVersionId: ver.id,
-          jobType: "document.extract",
-          status: "queued",
-          idempotencyKey: `preview-seed-${ver.id}`,
-          payload: {
-            documentId: doc.id,
-            documentVersionId: ver.id,
-            fileName: "bol-2048.pdf",
-            mimeType: "application/pdf",
-            textContent: "Supplier: Summit Petro Terminal\nBOL-2048\nDelivery Date: 2026-12-12\n4200 gal Regular 87 @ $2.48",
-          },
-        },
-      });
-    }
-  }
-
+  // Keep preview clean without fileless dummy PDF records.
   const worker = new WorkerEngine(prisma);
   await worker.processNextBatch(10);
   const workerTimer = setInterval(() => {
@@ -107,7 +58,7 @@ async function main() {
   const viteProc = spawn(pnpmCmd, ["--filter", "@businessos/web", "dev"], {
     stdio: "inherit",
     shell: process.platform === "win32",
-    env: process.env,
+    env: { ...process.env, OPENAI_API_KEY: undefined },
   });
 
   const shutdown = async () => {

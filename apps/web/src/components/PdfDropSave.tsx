@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, Upload } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
 
@@ -63,6 +63,28 @@ export function inferMimeType(file: File): string {
 
 export const UPLOAD_ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.tif,.tiff,.bmp,.gif,.txt,.csv,.json,image/*,application/pdf";
 
+export function OpenAIUploadOption({ token, checked, onChange, busy }: {
+  token: string; checked: boolean; onChange: (value: boolean) => void; busy: boolean;
+}) {
+  const [configured, setConfigured] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ openAIConfigured: boolean }>("/intake/reader", { token })
+      .then(info => { if (active) setConfigured(info.openAIConfigured); })
+      .catch(() => { if (active) setConfigured(false); });
+    return () => { active = false; };
+  }, [token]);
+  return (
+    <label>
+      <span><input type="checkbox" checked={checked} disabled={!configured || busy}
+        onChange={e => onChange(e.target.checked)} /> Read with OpenAI</span>
+      <span className="hint">{configured === null ? "Checking availability…" : !configured
+        ? "Local reading only. Configure OPENAI_API_KEY on the server to enable OpenAI."
+        : "Sends selected PDFs and supported photos to OpenAI. API charges apply. Review each draft in Inbox."}</span>
+    </label>
+  );
+}
+
 export function PdfDropSave({
   token,
   targetHint,
@@ -84,7 +106,7 @@ export function PdfDropSave({
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState("");
   const [starts, setStarts] = useState("");
-  const [managed, setManaged] = useState(false);
+  const [useOpenAI, setUseOpenAI] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [done, setDone] = useState<string[]>([]);
@@ -102,7 +124,7 @@ export function PdfDropSave({
         contentBase64,
         targetHint,
         pageStarts: starts.split(",").map(s=>Number(s.trim())).filter(n=>Number.isInteger(n)&&n>0),
-        useManagedExtraction: managed,
+        useOpenAI,
         ...(locationId ? { locationId } : {}),
       },
     });
@@ -118,7 +140,7 @@ export function PdfDropSave({
   /** Each file becomes its own item in Inbox. Files are sent one at a time so a phone on a slow line keeps up. */
   async function processFiles(list: FileList | File[]) {
     const files = Array.from(list);
-    if (files.length === 0) return;
+    if (busy || files.length === 0) return;
     setErrors([]);
     setDone([]);
     const okMessages: string[] = [];
@@ -134,6 +156,7 @@ export function PdfDropSave({
         errMessages.push(files.length > 1 ? `${file.name}: ${errorText(err)}` : errorText(err));
       }
     }
+    setUseOpenAI(false);
     setBusy("");
     setDone(okMessages);
     setErrors(errMessages);
@@ -143,7 +166,7 @@ export function PdfDropSave({
     <div>
       <div className="form-grid">
         <label>New document starts on pages<input value={starts} onChange={e=>setStarts(e.target.value)} placeholder="Optional, e.g. 1, 4, 7" /><span className="hint">Leave blank to suggest invoice boundaries automatically. Continuations stay together.</span></label>
-        <label><input type="checkbox" checked={managed} onChange={e=>setManaged(e.target.checked)} /> Use configured cloud invoice reader<span className="hint">Sends the selected file to the configured provider. Charges may apply.</span></label>
+        <OpenAIUploadOption token={token} checked={useOpenAI} onChange={setUseOpenAI} busy={Boolean(busy)} />
       </div>
       <div
         className={`upload-zone${dragging ? " dragging" : ""}`}

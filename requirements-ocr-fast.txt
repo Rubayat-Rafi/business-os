@@ -1,0 +1,5 @@
+# Lightweight Python OCR stack for Docker / starter cloud hosting (RapidOCR + PyMuPDF, no heavy PyTorch download)
+pymupdf>=1.25.0
+pillow>=11.0.0
+rapidocr>=3.0.0
+onnxruntime>=1.20.0

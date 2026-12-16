@@ -5,7 +5,7 @@ import { parseDate } from "@businessos/integrations";
  * The assistant answers only from records, so these rules decide what it looks up.
  */
 
-export type Topic = "overcharge" | "waiting" | "deliveries" | "dayPrices" | "bills" | "stock" | "inbox" | "staff" | "overview" | "help";
+export type Topic = "overcharge" | "waiting" | "deliveries" | "dayPrices" | "bills" | "stock" | "inbox" | "ocr" | "staff" | "overview" | "help";
 
 export const TZ = "America/Chicago";
 
@@ -156,7 +156,8 @@ export function readTopics(q: string): Topic[] {
   }
   if (has(/\b(bills?|due|renew\w*|expir\w*|licen[cs]es?|permits?|insurance|polic(y|ies)|tax(es)?|utility|utilities|electric\w*|water|rent|lease|overdue|pay (this|next) week)\b/)) topics.push("bills");
   if (has(/\b(stock|inventory|low on|running low|reorder|out of|run(ning)? out|products?|items?|cases?|sku|shelf|shelves|sold out)\b/)) topics.push("stock");
-  if (has(/\b(inbox|review|upload(ed|s)?|scan(ned|s)?|documents?|files?|paperwork|pending|receipts? i sent)\b/)) topics.push("inbox");
+  if (has(/\b(ocr|receipts?|scanned|scan(s|ning)?)\b/)) topics.push("ocr");
+  if (has(/\b(inbox|review|upload(ed|s)?|documents?|files?|paperwork|pending)\b/)) topics.push("inbox");
   if (has(/\b(staff|employees?|cashiers?|who is (working|on)|who'?s (working|on)|on duty|clock(ed)? ?(in|out)|shifts?|working now|hours|schedule|late)\b/)) topics.push("staff");
   if (topics.length === 0 || has(/\b(attention|summary|overview|status|what needs|anything (wrong|new|i should know)|how are (we|things)|update me|brief|catch me up|what'?s (up|new|going on))\b/)) {
     topics.push("overview");

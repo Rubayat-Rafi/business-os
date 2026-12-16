@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, MessageSquare, Paperclip, SendHorizontal, X } from "lucide-react";
+import { ArrowRight, Paperclip, SendHorizontal, Sparkles, X } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
-import { fileToBase64, inferMimeType, UPLOAD_ACCEPT, type PdfIntakeResult } from "../components/PdfDropSave.tsx";
+import { fileToBase64, inferMimeType, OpenAIUploadOption, UPLOAD_ACCEPT, type PdfIntakeResult } from "../components/PdfDropSave.tsx";
 
 interface ChatItem {
   text: string;
@@ -45,6 +45,17 @@ export function ChatbotDrawer({
   onDataUpdated: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [useOpenAI, setUseOpenAI] = useState(false);
+  const [aiStatus, setAiStatus] = useState<{ openAIConfigured: boolean; model: string } | null>(null);
+  useEffect(() => {
+    if (!open) {
+      setUseOpenAI(false);
+      return;
+    }
+    apiRequest<{ openAIConfigured: boolean; model: string }>("/chatbot/status", { token })
+      .then(setAiStatus)
+      .catch(() => setAiStatus(null));
+  }, [open, token]);
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -106,6 +117,7 @@ export function ChatbotDrawer({
           mimeType: inferMimeType(file),
           contentBase64: await fileToBase64(file),
           targetHint: "auto",
+          useOpenAI,
           ...(selectedLocationId ? { locationId: selectedLocationId } : {}),
         },
       });
@@ -117,6 +129,7 @@ export function ChatbotDrawer({
     } catch (err) {
       setMessages((prev) => [...prev, { sender: "bot", text: errorText(err), error: true }]);
     } finally {
+      setUseOpenAI(false);
       setLoading(false);
     }
   }
@@ -124,7 +137,7 @@ export function ChatbotDrawer({
   if (!open) {
     return (
       <button type="button" className="chat-fab" onClick={() => setOpen(true)}>
-        <MessageSquare />
+        <Sparkles />
         <span>Ask about your stores</span>
       </button>
     );
@@ -134,8 +147,15 @@ export function ChatbotDrawer({
     <aside className="chat-panel" role="dialog" aria-label="Assistant">
       <div className="chat-head">
         <div>
-          <div className="chat-head-title">Assistant</div>
-          <div className="chat-head-sub">Answers from your records. It reads only and changes nothing.</div>
+          <div className="chat-head-title" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+            <Sparkles size={15} style={{ color: "var(--primary)" }} />
+            <span>Assistant</span>
+          </div>
+          <div className="chat-head-sub">
+            {aiStatus?.openAIConfigured
+              ? `Powered by ChatGPT (${aiStatus.model}) · Read-only on live records`
+              : "Answers from your records · Add OPENAI_API_KEY on server for ChatGPT"}
+          </div>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" aria-label="Close" onClick={() => setOpen(false)}>
           <X />
@@ -207,6 +227,7 @@ export function ChatbotDrawer({
           placeholder="Ask a question"
           aria-label="Question"
         />
+        <OpenAIUploadOption token={token} checked={useOpenAI} onChange={setUseOpenAI} busy={loading} />
         <div className="chat-compose-actions">
           <button type="button" className="btn btn-sm btn-ghost" disabled={loading} onClick={() => fileRef.current?.click()}>
             <Paperclip />

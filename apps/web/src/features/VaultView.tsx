@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, Eye, FileText, Folder, Pencil, Plus } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
+import { SegmentedMeterBar } from "../components/Charts.tsx";
 import { InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
 import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
@@ -270,6 +271,39 @@ export function VaultView({
           <div className="kpi-meta">{dueSoonAmount > 0 ? `${money(dueSoonAmount)} in total` : "No amounts entered"}</div>
         </div>
       </div>
+
+      <section className="qb-widget" style={{ marginBottom: "1rem" }}>
+        <div className="qb-widget-head">
+          <span className="qb-widget-title">Bills &amp; Compliance Health</span>
+          <span className="small muted">{dueSoonAmount > 0 ? `${money(dueSoonAmount)} due soon` : `${openCount} open items`}</span>
+        </div>
+        <SegmentedMeterBar
+          emptyLabel="No open bills or renewals"
+          segments={[
+            {
+              key: "overdue",
+              label: "Overdue",
+              value: overdueCount,
+              color: "#d52b1e",
+              onClick: () => setTab("due"),
+            },
+            {
+              key: "due_soon",
+              label: "Due in 30 days",
+              value: dueSoon.length,
+              color: "#e97700",
+              onClick: () => setTab("due"),
+            },
+            {
+              key: "upcoming",
+              label: "Scheduled later",
+              value: Math.max(0, openCount - overdueCount - dueSoon.length),
+              color: "#2ca01c",
+              onClick: () => setTab("due"),
+            },
+          ]}
+        />
+      </section>
 
       <div className="row between" style={{ marginBottom: "0.25rem" }}>
         <div className="segmented">

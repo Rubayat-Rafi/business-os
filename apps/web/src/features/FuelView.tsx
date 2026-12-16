@@ -3,6 +3,7 @@ import { FuelDifferences, type MeasurementLine } from "./FuelDifferences.tsx";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, ChevronDown, ChevronRight, ExternalLink, FileText, Image, Plus, RefreshCw, Tag, Trash2, Truck, Upload } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
+import { SegmentedMeterBar } from "../components/Charts.tsx";
 import { PdfDropSave, UPLOAD_ACCEPT, fileToBase64, inferMimeType } from "../components/PdfDropSave.tsx";
 import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
 import {
@@ -369,6 +370,48 @@ export function FuelView({
               <div className="kpi-meta">{s ? `${money(s.confirmedOverchargeAmount)} confirmed and open` : ""}</div>
             </button>
           </div>
+
+          {s && (
+            <section className="qb-widget" style={{ marginBottom: "1rem" }}>
+              <div className="qb-widget-head">
+                <span className="qb-widget-title">Fuel Deliveries &amp; Audit Pipeline</span>
+                <span className="small muted">{s.loads} total loads in period</span>
+              </div>
+              <SegmentedMeterBar
+                emptyLabel="Log a fuel delivery or upload a BOL to visualize loads"
+                segments={[
+                  {
+                    key: "overcharges",
+                    label: "Overcharge flags",
+                    value: s.possibleOverchargeCount,
+                    color: "#d52b1e",
+                    onClick: () => setFilter("attention"),
+                  },
+                  {
+                    key: "needs_price",
+                    label: "Needs day price",
+                    value: s.needsDayPrice,
+                    color: "#e97700",
+                    onClick: () => setFilter("attention"),
+                  },
+                  {
+                    key: "waiting",
+                    label: "Waiting for invoice",
+                    value: s.waitingForInvoice,
+                    color: "#0077c5",
+                    onClick: () => setFilter("waiting"),
+                  },
+                  {
+                    key: "matches",
+                    label: "Matched clean",
+                    value: s.matches,
+                    color: "#2ca01c",
+                    onClick: () => setFilter("done"),
+                  },
+                ]}
+              />
+            </section>
+          )}
 
           <div className="card flush">
             <div className="card-header" style={{ flexWrap: "wrap" }}>

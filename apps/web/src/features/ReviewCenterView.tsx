@@ -98,6 +98,7 @@ const KEY_FIELDS: Record<Kind, FieldDef[]> = {
 };
 
 const READ_METHOD: Record<string, string> = {
+  openai: "Read with OpenAI. Verify the values against the original",
   pdf_text: "Read from the PDF text",
   pdf_ocr: "Scanned PDF, read with OCR",
   image_ocr: "Photo, read with OCR",
@@ -114,6 +115,7 @@ interface FoundField {
 }
 
 interface FoundLine {
+  evidence?: string;
   description?: string;
   quantity?: string | null;
   unit?: string | null;
@@ -231,8 +233,8 @@ function toDraft(t: ReviewTaskRow): Draft {
       amount: str(l.amount),
     }));
   } else {
-    const items = linesOf(p).filter((l) => l.fuelGrade && l.quantity);
-    if (items.length > 1 || (items.length === 1 && !p.quantityGallons)) {
+    const items = linesOf(p).filter((l) => l.fuelGrade);
+    if (items.length > 0) {
       fuelLines = items.map((l) => ({ grade: str(l.fuelGrade), gallons: str(l.quantity), unitPrice: str(l.unitPrice), amount: str(l.amount) }));
     } else if (p.quantityGallons) {
       fuelLines = [{ grade: str(p.fuelGrade) || str(items[0]?.fuelGrade) || "Regular", gallons: str(p.quantityGallons), unitPrice: str(p.quotedUnitPrice), amount: "" }];
@@ -572,7 +574,7 @@ export function ReviewCenterView({
                 <p className="card-sub">
                   {READ_METHOD[readMethod] ?? "Uploaded"}
                   {ocr !== null && readMethod.endsWith("ocr") ? `. OCR confidence ${ocr}%.` : "."}
-                  {active.extractionRun.providerName !== "local-reader" && !active.extractionRun.isMock
+                  {readMethod !== "openai" && active.extractionRun.providerName !== "local-reader" && !active.extractionRun.isMock
                     ? ` Some values were suggested by ${active.extractionRun.providerName}.`
                     : ""}
                 </p>
@@ -583,6 +585,16 @@ export function ReviewCenterView({
             <div className="review-layout">
               <div>
                 <SourcePreviewPanel token={token} documentId={active.documentVersion.documentId} page={Number((p.sourcePages as number[] | undefined)?.[0] ?? 1)} />
+                {readMethod === "openai" && (
+                  <details>
+                    <summary>Check OpenAI suggestions by page</summary>
+                    <ul>
+                      {[...fieldsOf(p), ...linesOf(p)].map((item, index) => (
+                        item.evidence && <li key={index}>{item.evidence}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
 
               <div className="stack" style={{ alignContent: "start" }}>

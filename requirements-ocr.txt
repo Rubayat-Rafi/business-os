@@ -1,0 +1,7 @@
+# Full Hybrid Python OCR stack (Docling full-page table reconstruction + RapidOCR thermal strip & image OCR)
+# Install into .venv-ocr with: .\scripts\setup-ocr.ps1 (Windows) or ./scripts/setup-ocr.sh (Linux/macOS)
+pymupdf>=1.25.0
+pillow>=11.0.0
+rapidocr>=3.0.0
+onnxruntime>=1.20.0
+docling>=2.100.0

@@ -1,0 +1,39 @@
+databases:
+  - name: businessos-db
+    databaseName: businessos
+    user: businessos
+    plan: free
+
+services:
+  - type: web
+    name: businessos
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SERVE_WEB
+        value: "true"
+      - key: WEB_ORIGIN
+        value: "*"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: businessos-db
+          property: connectionString
+      - key: AUTH_TOKEN_SECRET
+        generateValue: true
+      - key: STORAGE_SIGNING_SECRET
+        generateValue: true
+      - key: EMAIL_WEBHOOK_SECRET
+        generateValue: true
+      - key: DOCUMENT_EXTRACTION_PROVIDER
+        value: openai
+      - key: DOCUMENT_EXTRACTION_MODEL
+        value: gpt-5.4-mini
+      - key: OPENAI_CHAT_MODEL
+        value: gpt-5.4-mini
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: BUSINESSOS_OCR_ENGINE
+        value: auto

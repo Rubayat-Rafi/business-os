@@ -14,12 +14,16 @@ The receipt extraction and fuel review implementation is on branch `redesign/sim
 | [Verification record](VERIFICATION.md) | Recorded build and test results |
 | [Local example script](../scripts/create-local-walkthrough.mjs) | Creates labeled synthetic examples in the running local preview |
 | [Local verification script](../scripts/verify-local.mjs) | Checks web/API health and fuel-rate database precision |
+| [Python Hybrid OCR script](../scripts/ocr_invoices.py) | Docling + RapidOCR extractor, page checker (`--check`), stdio worker (`--serve`) |
+| [Python OCR requirements](../requirements-ocr.txt) | Full & lightweight (`requirements-ocr-fast.txt`) Python OCR dependencies + setup scripts |
+| [Production Deployment Guide](DEPLOYMENT_GUIDE.md) | Docker, Render blueprint (`render.yaml`), and `OPENAI_API_KEY` hosting guide |
 
 Clone the repository and switch to the branch before following these commands. Use the Node version requirement in package.json and the pinned pnpm package-manager version. The project was verified locally on Windows with Node 26.13.1 and pnpm 12.23.0.
 
 ```powershell
 pnpm.cmd install --frozen-lockfile
 pnpm.cmd db:generate
+pnpm.cmd ocr:setup:win
 pnpm.cmd build
 pnpm.cmd dev:preview
 ```
@@ -48,7 +52,7 @@ pnpm.cmd test
 pnpm.cmd build
 ```
 
-The configured cloud reader is optional. Set DOCUMENT_EXTRACTION_PROVIDER=aws_textract, AWS_REGION and AWS credentials through the SDK credential chain. The upload form must also select cloud extraction. Limits are documented in .env.example and the runbook. Cloud accuracy and billing have not been validated against a live account.
+OpenAI is the only paid upload reader. Enable it with the server environment variable `OPENAI_API_KEY` and select **Read with OpenAI** for each batch. The Windows preview launcher `node scripts/start-with-openai.mjs --restart` prompts for a key for one session. See [receiving setup](runbooks/receiving-extraction.md) for limits, local fallback and review. Live accuracy and billing require evaluation with authorized samples.
 
 The actual JK invoice packet is for a different address from Shop 1. The supplied price notices also have different supplier, store and date scopes. Keep those scopes distinct during testing. The interactive HTML contains manually checked draft comparisons. Physical delivery quantities still need the manager's measurement-basis and sales confirmation.
 

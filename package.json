@@ -23,7 +23,12 @@
     "db:seed": "tsx prisma/seed.ts",
     "local:setup": "tsx scripts/local-db-setup.ts",
     "dev:preview": "tsx --tsconfig tsconfig.base.json scripts/dev-preview.ts",
-    "db:bootstrap": "tsx scripts/bootstrap.ts"
+    "db:bootstrap": "tsx scripts/bootstrap.ts",
+    "ocr:setup:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-ocr.ps1",
+    "ocr:check": "python scripts/ocr_invoices.py --check",
+    "start:api": "node apps/api/dist/main.js",
+    "start:worker": "node apps/worker/dist/main.js",
+    "start:prod": "pnpm db:migrate && node apps/api/dist/main.js"
   },
   "dependencies": {
     "@prisma/client": "6.19.3"

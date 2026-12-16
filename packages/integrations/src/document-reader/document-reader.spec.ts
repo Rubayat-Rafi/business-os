@@ -1,6 +1,8 @@
 import { createCanvas } from "@napi-rs/canvas";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { findFields, parseDate, parseNumber } from "./find-fields.js";
+import { extractOcrStructuredData } from "./ocr-tables.js";
+import { resolvePythonOcrConfig, shutdownPythonOcr } from "./python-ocr.js";
 import { prepareUpload, readDocument } from "./read-document.js";
 
 // All documents below are synthetic. They copy the layout of common supplier paperwork, not real records.
@@ -129,6 +131,29 @@ describe("findFields", () => {
     expect(found.lineItems).toHaveLength(2);
   });
 
+  it("parses Docling Markdown tables, headings, stacked labels, and pipe-separated OCR rows", () => {
+    const markdown = `## NOLA TOBACCO LLC
+INVOICE-55988
+DATE 12/08/2026
+Cust#: 207117  |  License #: B.26.0090012519-BL
+INVOICE NO.
+8001166530
+| ACTIVITY | QTY | RATE | AMOUNT |
+|---|---:|---:|---:|
+| CANS SOFT DRINKS Coke 5 Diet | 12 | 13.00 | 156.00 |
+| 20oz SOFT DRINKS Coke Zero | 4 | 32.99 | 131.96 |`;
+    const found = findFields(markdown);
+    expect(found.kind).toBe("inventory_receipt");
+    expect(found.fields.find((f) => f.key === "vendor")?.value).toBe("NOLA TOBACCO LLC");
+    expect(found.fields.find((f) => f.key === "invoiceNumber")?.value).toBe("55988");
+    expect(found.fields.find((f) => f.key === "accountNumber")?.value).toBe("207117");
+    expect(found.fields.find((f) => f.key === "licenseNumber")?.value).toBe("B.26.0090012519-BL");
+    expect(found.lineItems).toHaveLength(2);
+    expect(found.lineItems[0]).toEqual(
+      expect.objectContaining({ quantity: "12", unitPrice: "13.00", amount: "156.00" }),
+    );
+  });
+
   it("returns nothing it cannot see", () => {
     const found = findFields("Thank you for your business");
     expect(found.fields.filter((f) => f.key !== "vendor")).toEqual([]);
@@ -137,7 +162,57 @@ describe("findFields", () => {
   });
 });
 
+function buildScannedPdfWithGarbageText(jpeg: Buffer, width: number, height: number, garbageText: string): Buffer {
+  const safeText = garbageText.replace(/[()\\]/g, " ");
+  const content = Buffer.from(
+    `q\n${width} 0 0 ${height} 0 0 cm\n/Im0 Do\nQ\nBT\n/F1 10 Tf\n20 20 Td\n(${safeText}) Tj\nET\n`,
+    "ascii",
+  );
+  const objects: Buffer[] = [
+    Buffer.from("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n", "ascii"),
+    Buffer.from("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n", "ascii"),
+    Buffer.from(
+      `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 6 0 R >> >> /Contents 5 0 R >>\nendobj\n`,
+      "ascii",
+    ),
+    Buffer.concat([
+      Buffer.from(
+        `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`,
+        "ascii",
+      ),
+      jpeg,
+      Buffer.from("\nendstream\nendobj\n", "ascii"),
+    ]),
+    Buffer.concat([
+      Buffer.from(`5 0 obj\n<< /Length ${content.length} >>\nstream\n`, "ascii"),
+      content,
+      Buffer.from("\nendstream\nendobj\n", "ascii"),
+    ]),
+    Buffer.from("6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n", "ascii"),
+  ];
+  const header = Buffer.from("%PDF-1.4\n", "ascii");
+  const chunks: Buffer[] = [header];
+  const offsets: number[] = [0];
+  let cursor = header.length;
+  for (const obj of objects) {
+    offsets.push(cursor);
+    chunks.push(obj);
+    cursor += obj.length;
+  }
+  const xrefStart = cursor;
+  const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`];
+  for (let i = 1; i < offsets.length; i += 1) {
+    xrefLines.push(`${String(offsets[i]).padStart(10, "0")} 00000 n \n`);
+  }
+  xrefLines.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`);
+  chunks.push(Buffer.from(xrefLines.join(""), "ascii"));
+  return Buffer.concat(chunks);
+}
+
 describe("readDocument", () => {
+  afterAll(() => {
+    shutdownPythonOcr();
+  });
   it("reads a photo with local OCR", async () => {
     const canvas = createCanvas(900, 300);
     const ctx = canvas.getContext("2d");
@@ -201,5 +276,75 @@ describe("readDocument", () => {
     const broken = await prepareUpload({ bytes: Buffer.from([0, 1, 2]), mimeType: "image/heic", fileName: "IMG_0002.HEIC" });
     expect(broken.convertedFrom).toBeNull();
     expect(broken.fileName).toBe("IMG_0002.HEIC");
+  });
+
+  it("uses Python OCR on scanned PDFs even when a broken embedded text layer is present", async () => {
+    const cfg = resolvePythonOcrConfig();
+    if (!cfg.pythonPath || !cfg.scriptPath) return;
+
+    const canvas = createCanvas(900, 420);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 900, 420);
+    ctx.fillStyle = "#000";
+    ctx.font = "bold 28px sans-serif";
+    ctx.fillText("GULF WHOLESALE DISTRIBUTORS", 40, 70);
+    ctx.font = "24px sans-serif";
+    ctx.fillText("Invoice No. 88412", 40, 140);
+    ctx.fillText("Invoice Date: 12/13/2026", 40, 190);
+    ctx.fillText("Total Due: $1,250.00", 40, 240);
+    const pdfBytes = buildScannedPdfWithGarbageText(
+      canvas.toBuffer("image/jpeg", 95),
+      900,
+      420,
+      "IHUENTOHY UOLUHE STATE PARlSH broken scanner layer words enough to fool length checks",
+    );
+
+    const reading = await readDocument({
+      bytes: pdfBytes,
+      mimeType: "application/pdf",
+      fileName: "scanned-with-bad-layer.pdf",
+    });
+    expect(reading.method).toBe("pdf_ocr");
+    expect(reading.text).toContain("88412");
+    expect(reading.text).toContain("1,250.00");
+    expect(reading.text).not.toContain("IHUENTOHY");
+    const found = findFields(reading.text);
+    expect(found.fields.find((f) => f.key === "invoiceNumber")?.value).toBe("88412");
+    expect(found.fields.find((f) => f.key === "total")?.value).toBe("1250.00");
+  }, 120000);
+
+  it("extracts Docling Markdown tables and columns into structured OCR rows", () => {
+    const structured = extractOcrStructuredData({
+      method: "pdf_ocr",
+      pages: 1,
+      ocrConfidence: 97,
+      warnings: [],
+      text: `## ACME BEVERAGE DIST\nInvoice No. 44910\nInvoice Date: 12/14/2026\nTotal: $224.00\n| ITEM NO. | DESCRIPTION | UPC | QTY | UOM | UNIT PRICE | NET COST |\n|---|---|---|---:|---|---:|---:|\n| 101 | SODA CASE 24PK | 049000028911 | 10 | CS | $12.40 | $124.00 |\n| 102 | WATER 1L 12PK | 012000161155 | 5 | CS | $20.00 | $100.00 |`,
+      pageReadings: [
+        {
+          page: 1,
+          method: "pdf_ocr",
+          confidence: 97,
+          text: `## ACME BEVERAGE DIST\nInvoice No. 44910\nInvoice Date: 12/14/2026\nTotal: $224.00\n| ITEM NO. | DESCRIPTION | UPC | QTY | UOM | UNIT PRICE | NET COST |\n|---|---|---|---:|---|---:|---:|\n| 101 | SODA CASE 24PK | 049000028911 | 10 | CS | $12.40 | $124.00 |\n| 102 | WATER 1L 12PK | 012000161155 | 5 | CS | $20.00 | $100.00 |`,
+        },
+      ],
+    });
+    expect(structured.vendor).toBe("ACME BEVERAGE DIST");
+    expect(structured.referenceNumber).toBe("44910");
+    expect(structured.total).toBe("224.00");
+    expect(structured.detectedTables).toHaveLength(1);
+    expect(structured.detectedTables[0]!.headers).toContain("UPC");
+    expect(structured.lineItems).toHaveLength(2);
+    expect(structured.lineItems[0]).toEqual(
+      expect.objectContaining({
+        code: "101",
+        description: "SODA CASE 24PK",
+        quantity: "10",
+        unit: "CS",
+        unitPrice: "12.40",
+        amount: "124.00",
+      }),
+    );
   });
 });

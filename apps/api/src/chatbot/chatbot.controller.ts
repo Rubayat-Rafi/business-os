@@ -3,10 +3,12 @@ import {
   Body,
   Controller,
   ForbiddenException,
+  Get,
   Inject,
   Post,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
+import { askOpenAIWithContext, openAIConfigured } from "@businessos/integrations";
 import { businessDate, computeInventoryBalance, formatDecimalScaled, normalizeFuelGrade, parseDecimalScaled } from "@businessos/business-rules";
 import { ERROR_CODES, PERMISSIONS, roleHasPermission, type Permission } from "@businessos/shared";
 import type { Prisma } from "@prisma/client";
@@ -33,7 +35,7 @@ interface ChatbotCitation {
 /** One line of an answer that opens a screen when clicked. */
 interface ChatItem {
   text: string;
-  tab: "overview" | "review" | "vault" | "fuel" | "inventory" | "workforce";
+  tab: "overview" | "review" | "vault" | "fuel" | "inventory" | "ocr" | "workforce";
   recordId?: string;
   tone?: "alert" | "warn" | "ok";
 }
@@ -54,6 +56,7 @@ const TOPIC_PERMISSION: Record<Topic, Permission | null> = {
   bills: PERMISSIONS.DOCUMENT_READ,
   stock: PERMISSIONS.INVENTORY_READ,
   inbox: PERMISSIONS.DOCUMENT_READ,
+  ocr: PERMISSIONS.DOCUMENT_READ,
   staff: PERMISSIONS.WORKFORCE_READ_ALL,
   overview: null,
   help: null,
@@ -75,6 +78,15 @@ export class ChatbotController {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AuditService) private readonly audit: AuditService,
   ) {}
+
+  @RequirePermissions(PERMISSIONS.ORG_READ)
+  @Get("status")
+  status() {
+    return {
+      openAIConfigured: openAIConfigured(),
+      model: process.env.OPENAI_CHAT_MODEL?.trim() || process.env.DOCUMENT_EXTRACTION_MODEL?.trim() || "gpt-5.4-mini",
+    };
+  }
 
   @RequirePermissions(PERMISSIONS.ORG_READ)
   @Post("query")
@@ -147,21 +159,48 @@ export class ChatbotController {
       parts.push(sections.length > 1 ? `${s.heading}\n${s.lines.join("\n")}` : s.lines.join("\n"));
     }
     if (blocked.length > 0) parts.push("Some of this is outside what your role can see.");
-    const answer = parts.join("\n\n").trim() || "I did not find anything for that. Try asking about fuel, bills, stock, Inbox or staff.";
+    const baseAnswer = parts.join("\n\n").trim() || "I did not find anything for that. Try asking about fuel, bills, stock, Receipts & OCR, Inbox or staff.";
 
     const items = sections.flatMap((s) => s.items).slice(0, 25);
     const citations = sections.flatMap((s) => s.citations);
     const suggestions = [...new Set(sections.flatMap((s) => s.suggestions))].slice(0, 4);
 
+    let finalAnswer = baseAnswer;
+    let finalProvider = provider;
+    let usedProviderName = "businessos-records";
+    let usedModelName = "rules-v2";
+    let inputTokens = Math.ceil(q.length / 4);
+    let outputTokens = Math.ceil(baseAnswer.length / 4);
+    let latencyMs = Math.max(1, Date.now() - startedAt);
+
+    if (openAIConfigured() && blocked.length === 0 && !topics.includes("help")) {
+      const aiReply = await askOpenAIWithContext({
+        question: q,
+        scopeNote: intro || null,
+        contextJson: JSON.stringify(
+          sections.map((s) => ({ heading: s.heading, lines: s.lines, items: s.items.slice(0, 8) })),
+        ).slice(0, 14_000),
+      });
+      if (aiReply) {
+        finalAnswer = aiReply.text;
+        finalProvider = { name: `ChatGPT (${aiReply.usage.model})`, isMock: false };
+        usedProviderName = aiReply.usage.provider;
+        usedModelName = aiReply.usage.model;
+        inputTokens = aiReply.usage.inputTokens;
+        outputTokens = aiReply.usage.outputTokens;
+        latencyMs = aiReply.usage.latencyMs;
+      }
+    }
+
     await this.prisma.modelUsage.create({
       data: {
         organizationId: orgId,
-        providerName: "businessos-records",
-        modelName: "rules-v2",
+        providerName: usedProviderName,
+        modelName: usedModelName,
         operation: "chatbot_query",
-        inputTokens: Math.ceil(q.length / 4),
-        outputTokens: Math.ceil(answer.length / 4),
-        latencyMs: Math.max(1, Date.now() - startedAt),
+        inputTokens,
+        outputTokens,
+        latencyMs,
         isMock: false,
       },
     });
@@ -172,10 +211,25 @@ export class ChatbotController {
       targetType: "organization",
       targetId: orgId,
       correlationId: principal.correlationId,
-      metadata: { topics, citationCount: citations.length, storeCode: pickedStore?.code ?? null, range: range ? `${range.from}..${range.to}` : null },
+      metadata: {
+        topics,
+        citationCount: citations.length,
+        storeCode: pickedStore?.code ?? null,
+        range: range ? `${range.from}..${range.to}` : null,
+        providerName: usedProviderName,
+      },
     });
 
-    return { readOnly: true, refusedMutation: false, organizationId: orgId, answer, items, suggestions, citations, provider };
+    return {
+      readOnly: true,
+      refusedMutation: false,
+      organizationId: orgId,
+      answer: finalAnswer,
+      items,
+      suggestions,
+      citations,
+      provider: finalProvider,
+    };
   }
 
   private async answer(topic: Topic, ctx: Ctx, can: (p: Permission | null) => boolean): Promise<Section | null> {
@@ -194,6 +248,8 @@ export class ChatbotController {
         return this.stock(ctx);
       case "inbox":
         return this.inbox(ctx);
+      case "ocr":
+        return this.ocr(ctx);
       case "staff":
         return this.staff(ctx);
       case "overview":
@@ -486,6 +542,33 @@ export class ChatbotController {
       lines,
       items: tasks.slice(0, 8).map((t) => ({ text: t.documentVersion.fileName, tab: "review" as const, recordId: t.id })),
       citations: tasks.slice(0, 20).map((t) => ({ recordType: "review_task", recordId: t.id, summary: t.documentVersion.fileName })),
+      suggestions: ["What needs my attention today?"],
+    };
+  }
+
+  private async ocr(ctx: Ctx): Promise<Section> {
+    const pending = await this.prisma.ocrRecord.findMany({
+      where: {
+        organizationId: ctx.orgId,
+        status: "pending_review",
+        ...(ctx.store ? { locationId: ctx.store.id } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+      select: { id: true, fileName: true, vendor: true, total: true, documentDate: true },
+    });
+    const lines =
+      pending.length === 0
+        ? ["Receipts & OCR has no unposted scans right now."]
+        : [
+            `${plural(pending.length, "scanned receipt")} waiting for review in Receipts & OCR:`,
+            ...pending.slice(0, 8).map((r) => `- ${r.vendor || r.fileName}${r.total ? ` (${formatMoney(r.total.toString())})` : ""}${r.documentDate ? ` · ${r.documentDate}` : ""}`),
+          ];
+    return {
+      heading: "Receipts & OCR",
+      lines,
+      items: pending.slice(0, 8).map((r) => ({ text: r.vendor ? `${r.vendor} (${r.fileName})` : r.fileName, tab: "ocr" as const, recordId: r.id })),
+      citations: pending.slice(0, 20).map((r) => ({ recordType: "ocr_record", recordId: r.id, summary: r.fileName })),
       suggestions: ["What needs my attention today?"],
     };
   }

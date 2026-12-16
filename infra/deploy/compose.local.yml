@@ -34,8 +34,13 @@ services:
       STORAGE_SIGNING_SECRET: ${STORAGE_SIGNING_SECRET:?Set STORAGE_SIGNING_SECRET}
       EMAIL_WEBHOOK_SECRET: ${EMAIL_WEBHOOK_SECRET:?Set EMAIL_WEBHOOK_SECRET}
       LOCAL_STORAGE_ROOT: /app/.data/private-storage
-      WEB_ORIGIN: http://localhost:8080
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:8080}
       AI_PROVIDER: mock
+      DOCUMENT_EXTRACTION_PROVIDER: ${DOCUMENT_EXTRACTION_PROVIDER:-openai}
+      DOCUMENT_EXTRACTION_MODEL: ${DOCUMENT_EXTRACTION_MODEL:-gpt-5.4-mini}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-5.4-mini}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      BUSINESSOS_OCR_ENGINE: auto
     volumes:
       - documents:/app/.data/private-storage
     depends_on:
@@ -49,6 +54,8 @@ services:
     environment:
       DATABASE_URL: postgresql://businessos:${POSTGRES_PASSWORD}@postgres:5432/businessos?schema=public
       AI_PROVIDER: mock
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      BUSINESSOS_OCR_ENGINE: auto
     depends_on:
       migrate:
         condition: service_completed_successfully

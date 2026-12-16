@@ -1,4 +1,4 @@
-import { groupDocument, type DocumentReading } from "@businessos/integrations";
+import { groupDocument, groupOpenAIPages, type DocumentReading } from "@businessos/integrations";
 import { convertToBaseEaches, normalizeFuelGrade, sameFuelGrade } from "@businessos/business-rules";
 import {
   BadRequestException,
@@ -261,7 +261,9 @@ export class ReviewController {
     if (!pageReadings?.length) throw new BadRequestException("This file has no saved page text. Upload it with page boundaries.");
     const starts = [...new Set(parsed.data.starts)].sort((a,b)=>a-b);
     if (starts[0] !== 1 || starts.some(p => p > pageReadings.length)) throw new BadRequestException("Include page 1 and use existing page numbers");
-    const groups = groupDocument({ method: "pdf_text", text: "", pages: pageReadings.length, pageReadings, warnings: [], ocrConfidence: null }, starts);
+    const savedPages = original.openAIPages as Parameters<typeof groupOpenAIPages>[0] | undefined;
+    const groups = savedPages ? groupOpenAIPages(savedPages, starts)
+      : groupDocument({ method: "pdf_text", text: "", pages: pageReadings.length, pageReadings, warnings: [], ocrConfidence: null }, starts);
     const result = await this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "DocumentVersion" WHERE id=${task.documentVersionId}::uuid FOR UPDATE`;
       const siblings = await tx.reviewTask.findMany({ where: { organizationId: principal.organizationId!, documentVersionId: task.documentVersionId } });
@@ -272,7 +274,7 @@ export class ReviewController {
         const category = g.kind === "other" || g.kind === "bill" ? "general_document" : g.kind;
         const data = { ...(task.proposedData as Record<string, unknown>), category, sourcePages:g.pages, fields:g.fields, lineItems:g.lineItems, warnings:g.warnings, textPreview:g.text.slice(0,6000) };
         // Remove flat values and previous corrections belonging to a different page group.
-        for (const key of ["invoiceNumber","vendor","total","amount","deliveryReference","quantityGallons","quotedUnitPrice","fuelLines","receiptLines","quantityCases","sku","dueDate"]) delete data[key as keyof typeof data];
+        for (const key of ["invoiceNumber","vendor","total","amount","deliveryReference","deliveryDate","fuelGrade","quantityGallons","quotedUnitPrice","fuelLines","receiptLines","quantityCases","sku","dueDate"]) delete data[key as keyof typeof data];
         const created = await tx.reviewTask.create({data:{ organizationId:principal.organizationId!,documentVersionId:task.documentVersionId,extractionRunId:task.extractionRunId,targetModuleKey:category==="fuel_invoice"||category==="fuel_delivery"||category==="inventory_receipt"?category:"document",status:"pending_review",proposedData:data as unknown as Prisma.InputJsonValue }});
         ids.push(created.id);
       }

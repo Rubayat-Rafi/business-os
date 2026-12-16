@@ -18,14 +18,14 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "@aws-sdk/client-textract": "^3.1189.0",
     "@businessos/business-rules": "workspace:*",
     "@businessos/shared": "workspace:*",
     "@napi-rs/canvas": "^1.2.1",
     "@tesseract.js-data/eng": "^1.0.0",
     "heic-decode": "^2.1.0",
     "tesseract.js": "^7.0.0",
-    "unpdf": "^3.0.0"
+    "unpdf": "^3.0.0",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

@@ -287,6 +287,7 @@ model Organization {
   modelUsages            ModelUsage[]
   ruleExecutionLogs      RuleExecutionLog[]
   evaluationSamples      EvaluationSample[]
+  ocrRecords             OcrRecord[]
 }
 
 model Location {
@@ -331,6 +332,7 @@ model Location {
   attendanceEvents       AttendanceEvent[]
   timesheets             Timesheet[]
   tasks                  TaskItem[]
+  ocrRecords             OcrRecord[]
 
   @@unique([organizationId, code])
   @@unique([id, organizationId])
@@ -359,6 +361,8 @@ model User {
   assignedObligations     Obligation[]
   assignedTasks           TaskItem[]
   employeeProfile         Employee?
+  createdOcrRecords       OcrRecord[]            @relation("OcrRecordCreator")
+  reviewedOcrRecords      OcrRecord[]            @relation("OcrRecordReviewer")
 }
 
 model Membership {
@@ -664,6 +668,7 @@ model Document {
   versions          DocumentVersion[]
   documentLocations DocumentLocation[]
   obligations       Obligation[]
+  ocrRecords        OcrRecord[]
 
   @@unique([id, organizationId])
   @@index([organizationId, documentType, status])
@@ -690,6 +695,7 @@ model DocumentVersion {
   processingJobs ProcessingJob[]
   extractionRuns ExtractionRun[]
   reviewTasks    ReviewTask[]
+  ocrRecords     OcrRecord[]
 
   @@unique([documentId, versionNumber])
   @@unique([id, organizationId])
@@ -1619,4 +1625,53 @@ model EvaluationSample {
   createdAt      DateTime @default(now()) @db.Timestamptz(6)
 
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model OcrRecord {
+  id                String    @id @default(uuid()) @db.Uuid
+  organizationId    String    @db.Uuid
+  locationId        String?   @db.Uuid
+  documentId        String?   @db.Uuid
+  documentVersionId String?   @db.Uuid
+  createdByUserId   String    @db.Uuid
+  reviewedByUserId  String?   @db.Uuid
+  fileName          String
+  mimeType          String
+  status            String    @default("pending_review")
+  documentKind      String    @default("general_document")
+  saveDestination   String?
+  postedTargetType  String?
+  postedTargetId    String?
+  readMethod        String    @default("pdf_ocr")
+  ocrConfidence     Int?
+  pageCount         Int       @default(1)
+  vendor            String?
+  referenceNumber   String?
+  documentDate      String?
+  dueDate           String?
+  subtotal          Decimal?  @db.Decimal(18, 4)
+  tax               Decimal?  @db.Decimal(18, 4)
+  total             Decimal?  @db.Decimal(18, 4)
+  extractedFields   Json      @default("[]")
+  lineItems         Json      @default("[]")
+  detectedTables    Json      @default("[]")
+  pageReadings      Json      @default("[]")
+  rawText           String    @default("")
+  warnings          Json      @default("[]")
+  notes             String?
+  wasEdited         Boolean   @default(false)
+  approvedAt        DateTime? @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(6)
+
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location        Location?        @relation(fields: [locationId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  document        Document?        @relation(fields: [documentId, organizationId], references: [id, organizationId], onDelete: SetNull)
+  documentVersion DocumentVersion? @relation(fields: [documentVersionId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  createdBy       User             @relation("OcrRecordCreator", fields: [createdByUserId], references: [id])
+  reviewedBy      User?            @relation("OcrRecordReviewer", fields: [reviewedByUserId], references: [id])
+
+  @@unique([id, organizationId])
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, locationId, createdAt])
 }

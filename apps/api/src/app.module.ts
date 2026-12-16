@@ -13,6 +13,7 @@ import { IntegrationsModule } from "./integrations/integrations.module.js";
 import { InventoryModule } from "./inventory/inventory.module.js";
 import { LocationsModule } from "./locations/locations.module.js";
 import { MetadataModule } from "./metadata/metadata.module.js";
+import { OcrRecordsModule } from "./ocr-records/ocr-records.module.js";
 import { OrganizationsModule } from "./organizations/organizations.module.js";
 import { PrismaModule } from "./prisma/prisma.module.js";
 import { QueueModule } from "./queue/queue.module.js";
@@ -36,6 +37,7 @@ import { WorkforceModule } from "./workforce/workforce.module.js";
     WorkforceModule,
     DashboardModule,
     IntakeModule,
+    OcrRecordsModule,
     IntegrationsModule,
     ReviewModule,
     WorkflowsModule,

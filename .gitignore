@@ -15,11 +15,16 @@ coverage/
 *.pem
 *.key
 
-# All PDFs stay local. Plans, notices and review files are tracked.
+# All PDFs and local invoice OCR outputs stay local. Plans, notices and review files are tracked.
 *.[pP][dD][fF]
+_ocr_output/
+**/_ocr_output/
+__pycache__/
+*.pyc
 
 # Local runtime state. Source and developer handoff files are tracked.
 .data/
+.venv-ocr/
 storage-data/
 tmp/
 *.log

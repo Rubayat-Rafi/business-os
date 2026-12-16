@@ -1,6 +1,19 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, ChevronRight, ClipboardList, Fuel, Inbox, Package } from "lucide-react";
+import {
+  BarChart3,
+  CalendarClock,
+  ChevronRight,
+  ClipboardList,
+  Clock,
+  Folder,
+  Fuel,
+  Inbox,
+  Package,
+  Receipt,
+  ScanText,
+} from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
+import { DonutBreakdownChart, GroupedBarChart, SegmentedMeterBar, type StoreBarDatum } from "../components/Charts.tsx";
 import type { PublishedViewsResult } from "../components/MetadataRenderer.tsx";
 import { Badge, Empty, money, shortDate } from "../components/ui.tsx";
 
@@ -39,14 +52,11 @@ interface OverviewResponse {
   }>;
 }
 
-const DEFAULT_WIDGETS = [
-  { key: "fuel_checks", title: "Possible fuel overcharges" },
-  { key: "fuel_waiting", title: "Deliveries waiting for invoice" },
-  { key: "inbox", title: "Files to check in Inbox" },
-  { key: "bills_due", title: "Bills and renewals due" },
-  { key: "low_stock", title: "Low stock" },
-  { key: "on_duty", title: "Staff on the clock" },
-];
+interface OcrSummaryRow {
+  id: string;
+  status: string;
+  total: string | null;
+}
 
 function tabFor(moduleKey: string): string {
   if (moduleKey === "fuel_delivery") return "fuel";
@@ -90,27 +100,20 @@ export function DashboardView({
   onNavigate: (tab: string) => void;
 }) {
   const [data, setData] = useState<OverviewResponse | null>(null);
-  const [widgets, setWidgets] = useState<Array<{ key: string; title: string }>>([]);
+  const [ocrRows, setOcrRows] = useState<OcrSummaryRow[]>([]);
+  const [storeMode, setStoreMode] = useState<"chart" | "table">("chart");
   const [error, setError] = useState("");
 
   useEffect(() => {
     const qs = selectedLocationId ? `?locationId=${encodeURIComponent(selectedLocationId)}` : "";
     Promise.all([
       apiRequest<OverviewResponse>(`/dashboard/overview${qs}`, { token }),
+      apiRequest<OcrSummaryRow[]>(`/ocr-records${qs}`, { token }).catch(() => []),
       apiRequest<PublishedViewsResult>("/views", { token }).catch(() => null),
     ])
-      .then(([res, views]) => {
+      .then(([res, ocr]) => {
         setData(res);
-        const custom = (views?.dashboardLayouts[0]?.widgets ?? [])
-          .map((w, idx) => ({
-            key: w.widgetKey ?? w.key ?? "",
-            title: w.title,
-            enabled: w.visible ?? w.enabled ?? true,
-            order: w.order ?? idx,
-          }))
-          .filter((w) => w.enabled && w.key)
-          .sort((a, b) => a.order - b.order);
-        setWidgets(custom);
+        setOcrRows(Array.isArray(ocr) ? ocr : []);
         setError("");
       })
       .catch((err) => setError(errorText(err)));
@@ -123,85 +126,330 @@ export function DashboardView({
       </div>
     );
   }
-  if (!data) return <Empty title="Loading today's summary" />;
+  if (!data) return <Empty title="Loading Business Overview..." />;
 
   const k = data.kpis;
-  const tile = (key: string) => {
-    switch (key) {
-      case "fuel_checks":
-        return {
-          value: money(k.fuelPotentialExposure),
-          meta: `${k.fuelFlagsCount} to look at`,
-          tab: "fuel",
-          tone: k.fuelFlagsCount > 0 ? "alert" : "",
-        };
-      case "fuel_waiting":
-        return { value: String(k.fuelAwaitingInvoiceCount ?? 0), meta: "Logged, no invoice yet", tab: "fuel", tone: "" };
-      case "recovered_credit":
-        return { value: money(k.fuelRecoveredCredit), meta: `${money(k.fuelVerifiedDiscrepancy)} confirmed`, tab: "fuel", tone: "ok" };
-      case "inbox":
-        return { value: String(k.inboxPendingCount ?? 0), meta: "Uploads waiting for a look", tab: "review", tone: "" };
-      case "bills_due":
-        return {
-          value: String(k.billsAndRenewalsDue),
-          meta: k.draftObligationsCount > 0 ? `${k.draftObligationsCount} need a date` : "Due or overdue",
-          tab: "vault",
-          tone: k.billsAndRenewalsDue > 0 ? "warn" : "",
-        };
-      case "low_stock":
-        return { value: String(k.lowStockCount), meta: "At or below the minimum", tab: "inventory", tone: k.lowStockCount > 0 ? "warn" : "" };
-      default:
-        return { value: String(k.onDutyCount), meta: "Clocked in now", tab: "workforce", tone: "" };
-    }
-  };
-
-  const shown = widgets.length > 0 ? widgets : DEFAULT_WIDGETS;
   const urgent = data.requiresAttention.filter((i) => i.severity === "high").length;
+
+  const exposureAmt = Math.max(0, Number(k.fuelPotentialExposure || 0));
+  const confirmedAmt = Math.max(0, Number(k.fuelVerifiedDiscrepancy || 0));
+  const recoveredAmt = Math.max(0, Number(k.fuelRecoveredCredit || 0));
+
+  const ocrPending = ocrRows.filter((r) => r.status === "pending_review");
+  const ocrApproved = ocrRows.filter((r) => r.status === "approved");
+  const ocrPendingSum = ocrPending.reduce((s, r) => s + (Number.isFinite(Number(r.total)) ? Number(r.total) : 0), 0);
+  const ocrApprovedSum = ocrApproved.reduce((s, r) => s + (Number.isFinite(Number(r.total)) ? Number(r.total) : 0), 0);
+
+  const totalAttentionCount =
+    k.billsAndRenewalsDue + k.fuelFlagsCount + k.lowStockCount + (k.inboxPendingCount ?? 0) + ocrPending.length;
+
+  const storeBarData: StoreBarDatum[] = data.storeComparison.map((s) => ({
+    key: s.locationId,
+    label: s.code,
+    subLabel: s.name,
+    values: [
+      { key: "fuel", label: "Fuel flags", value: s.fuelFlags, color: "#d52b1e" },
+      { key: "bills", label: "Bills open", value: s.openObligations, color: "#e97700" },
+      { key: "stock", label: "Low stock", value: s.lowStockCount, color: "#0077c5" },
+    ],
+    onClick: () => onNavigate(s.fuelFlags > 0 ? "fuel" : s.openObligations > 0 ? "vault" : "inventory"),
+  }));
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">{greeting()}</h1>
+          <h1 className="page-title">
+            {greeting()} · {orgName}
+          </h1>
           <p className="page-subtitle">
-            {orgName}, {data.storeComparison.length} store{data.storeComparison.length === 1 ? "" : "s"}. Updated{" "}
+            {data.storeComparison.length} store{data.storeComparison.length === 1 ? "" : "s"} tracked · Updated{" "}
             {new Date(data.calculatedAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-            {(dateFrom || dateTo) && `. Dates: ${dateFrom ? shortDate(dateFrom) : "start"} to ${dateTo ? shortDate(dateTo) : "today"}`}.
+            {(dateFrom || dateTo) && ` · Period ${dateFrom ? shortDate(dateFrom) : "start"} to ${dateTo ? shortDate(dateTo) : "today"}`}
           </p>
         </div>
         <div className="page-actions">
           <button type="button" className="btn" onClick={() => onNavigate("review")}>
             <Inbox />
-            Open Inbox
+            Inbox ({k.inboxPendingCount ?? 0})
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => onNavigate("fuel")}>
-            <Fuel />
-            Fuel
+          <button type="button" className="btn btn-primary" onClick={() => onNavigate("ocr")}>
+            <ScanText />
+            Scan Receipt or Invoice
           </button>
         </div>
       </div>
 
-      <div className="kpi-grid">
-        {shown.map((w) => {
-          const t = tile(w.key);
-          return (
-            <button key={w.key} type="button" className={`kpi-card ${t.tone}`} onClick={() => onNavigate(t.tab)}>
-              <div className="kpi-label">{w.title}</div>
-              <div className="kpi-value">{t.value}</div>
-              <div className="kpi-meta">{t.meta}</div>
-            </button>
-          );
-        })}
+      {/* QuickBooks "What would you like to do?" shortcut strip */}
+      <div className="qb-quick-strip" aria-label="Quick shortcuts">
+        <button type="button" className="qb-quick-tile" onClick={() => onNavigate("ocr")}>
+          <span className="qb-quick-icon">
+            <Receipt />
+          </span>
+          <div>
+            <strong>Scan Receipt</strong>
+            <span>PDF &amp; photo OCR</span>
+          </div>
+        </button>
+
+        <button type="button" className="qb-quick-tile" onClick={() => onNavigate("fuel")}>
+          <span className="qb-quick-icon">
+            <Fuel />
+          </span>
+          <div>
+            <strong>Fuel Audit</strong>
+            <span>{k.fuelFlagsCount} flagged</span>
+          </div>
+        </button>
+
+        <button type="button" className="qb-quick-tile" onClick={() => onNavigate("vault")}>
+          <span className="qb-quick-icon">
+            <Folder />
+          </span>
+          <div>
+            <strong>Bills &amp; Permits</strong>
+            <span>{k.billsAndRenewalsDue} due</span>
+          </div>
+        </button>
+
+        <button type="button" className="qb-quick-tile" onClick={() => onNavigate("inventory")}>
+          <span className="qb-quick-icon">
+            <Package />
+          </span>
+          <div>
+            <strong>Receive Stock</strong>
+            <span>{k.lowStockCount} low SKUs</span>
+          </div>
+        </button>
+
+        <button type="button" className="qb-quick-tile" onClick={() => onNavigate("review")}>
+          <span className="qb-quick-icon">
+            <Inbox />
+          </span>
+          <div>
+            <strong>Document Inbox</strong>
+            <span>{k.inboxPendingCount ?? 0} waiting</span>
+          </div>
+        </button>
+
+        <button type="button" className="qb-quick-tile" onClick={() => onNavigate("workforce")}>
+          <span className="qb-quick-icon">
+            <Clock />
+          </span>
+          <div>
+            <strong>On the Clock</strong>
+            <span>{k.onDutyCount} active staff</span>
+          </div>
+        </button>
       </div>
 
+      {/* QuickBooks Visual Overview Widgets */}
+      <div className="qb-overview-grid">
+        <section className="qb-widget">
+          <div className="qb-widget-head">
+            <span className="qb-widget-title">Fuel Pricing &amp; Overcharges</span>
+            <Badge tone={k.fuelFlagsCount > 0 ? "alert" : "ok"}>{k.fuelFlagsCount} to check</Badge>
+          </div>
+          <div>
+            <div className="qb-widget-big" style={{ color: exposureAmt > 0 ? "var(--danger-text)" : "var(--ok)" }}>
+              {money(k.fuelPotentialExposure)}
+            </div>
+            <div className="qb-widget-sub">
+              Potential fuel overcharge exposure · {k.fuelAwaitingInvoiceCount ?? 0} loads waiting for invoice
+            </div>
+          </div>
+          <SegmentedMeterBar
+            emptyLabel="No fuel discrepancies"
+            segments={[
+              {
+                key: "exposure",
+                label: "Possible",
+                value: exposureAmt,
+                displayValue: money(exposureAmt),
+                color: "#d52b1e",
+                onClick: () => onNavigate("fuel"),
+              },
+              {
+                key: "confirmed",
+                label: "Confirmed",
+                value: confirmedAmt,
+                displayValue: money(confirmedAmt),
+                color: "#e97700",
+                onClick: () => onNavigate("fuel"),
+              },
+              {
+                key: "recovered",
+                label: "Recovered",
+                value: recoveredAmt,
+                displayValue: money(recoveredAmt),
+                color: "#2ca01c",
+                onClick: () => onNavigate("fuel"),
+              },
+            ]}
+          />
+          <div className="qb-widget-foot">
+            <span className="muted">Compare vendor invoices vs delivery-day rack price</span>
+            <button type="button" className="btn-link" onClick={() => onNavigate("fuel")}>
+              Open Fuel Audit →
+            </button>
+          </div>
+        </section>
+
+        <section className="qb-widget">
+          <div className="qb-widget-head">
+            <span className="qb-widget-title">Receipts &amp; OCR Bookkeeping</span>
+            <Badge tone={ocrPending.length > 0 ? "warn" : "ok"}>{ocrPending.length} For Review</Badge>
+          </div>
+          <div>
+            <div className="qb-widget-big">{money(ocrPendingSum > 0 ? ocrPendingSum : ocrApprovedSum)}</div>
+            <div className="qb-widget-sub">
+              {ocrPendingSum > 0
+                ? `${ocrPending.length} scanned doc${ocrPending.length === 1 ? "" : "s"} waiting to post`
+                : `${ocrApproved.length} scan${ocrApproved.length === 1 ? "" : "s"} posted to books`}
+            </div>
+          </div>
+          <SegmentedMeterBar
+            emptyLabel="Drop receipts into OCR Scanner to track"
+            segments={[
+              {
+                key: "ocr_pending",
+                label: "For review",
+                value: Math.max(ocrPendingSum, ocrPending.length),
+                displayValue: `${ocrPending.length} (${money(ocrPendingSum)})`,
+                color: "#e97700",
+                onClick: () => onNavigate("ocr"),
+              },
+              {
+                key: "ocr_posted",
+                label: "Posted",
+                value: Math.max(ocrApprovedSum, ocrApproved.length),
+                displayValue: `${ocrApproved.length} (${money(ocrApprovedSum)})`,
+                color: "#2ca01c",
+                onClick: () => onNavigate("ocr"),
+              },
+            ]}
+          />
+          <div className="qb-widget-foot">
+            <span className="muted">Post scanned receipts to Bills, Fuel, or Stock</span>
+            <button type="button" className="btn-link" onClick={() => onNavigate("ocr")}>
+              Review Receipts →
+            </button>
+          </div>
+        </section>
+
+        <section className="qb-widget">
+          <div className="qb-widget-head">
+            <span className="qb-widget-title">Open Tasks Breakdown</span>
+            <Badge tone={urgent > 0 ? "alert" : "info"}>{totalAttentionCount} total</Badge>
+          </div>
+          <DonutBreakdownChart
+            centerLabel="Open items"
+            centerValue={String(totalAttentionCount)}
+            size={140}
+            segments={[
+              {
+                key: "bills",
+                label: "Bills & Permits Due",
+                value: k.billsAndRenewalsDue,
+                color: "#e97700",
+                onClick: () => onNavigate("vault"),
+              },
+              {
+                key: "fuel",
+                label: "Fuel Overcharges",
+                value: k.fuelFlagsCount,
+                color: "#d52b1e",
+                onClick: () => onNavigate("fuel"),
+              },
+              {
+                key: "stock",
+                label: "Low Stock SKUs",
+                value: k.lowStockCount,
+                color: "#0077c5",
+                onClick: () => onNavigate("inventory"),
+              },
+              {
+                key: "ocr",
+                label: "OCR & Inbox",
+                value: (k.inboxPendingCount ?? 0) + ocrPending.length,
+                color: "#2ca01c",
+                onClick: () => onNavigate(ocrPending.length > 0 ? "ocr" : "review"),
+              },
+            ]}
+          />
+          <div className="qb-widget-foot">
+            <span className="muted">{k.draftObligationsCount} bills still need due dates</span>
+            <button type="button" className="btn-link" onClick={() => onNavigate("vault")}>
+              View Bills →
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Store-by-Store Visual Comparison + Table Toggle */}
+      <div className="card">
+        <div className="row between" style={{ marginBottom: "0.85rem" }}>
+          <div>
+            <h2 className="card-title" style={{ margin: 0, display: "flex", alignItems: "center", gap: "0.45rem" }}>
+              <BarChart3 size={18} style={{ color: "var(--primary)" }} />
+              <span>Store Comparison</span>
+            </h2>
+            <p className="card-sub">Open fuel checks, bills due, and low stock items across every location</p>
+          </div>
+          <div className="segmented" style={{ margin: 0 }}>
+            <button type="button" className={storeMode === "chart" ? "active" : ""} onClick={() => setStoreMode("chart")}>
+              Visual Chart
+            </button>
+            <button type="button" className={storeMode === "table" ? "active" : ""} onClick={() => setStoreMode("table")}>
+              Ledger Table
+            </button>
+          </div>
+        </div>
+
+        {storeMode === "chart" ? (
+          <GroupedBarChart data={storeBarData} height={190} />
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Store</th>
+                  <th className="num">Fuel to look at</th>
+                  <th className="num">Bills open</th>
+                  <th className="num">Low stock</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.storeComparison.map((s) => (
+                  <tr key={s.locationId}>
+                    <td>
+                      <span className="store-tag">{s.code}</span>
+                      <span className="muted" style={{ marginLeft: "0.5rem" }}>
+                        {s.name}
+                      </span>
+                    </td>
+                    <td className="num" style={{ color: s.fuelFlags > 0 ? "var(--danger-text)" : undefined, fontWeight: s.fuelFlags > 0 ? 700 : 400 }}>
+                      {s.fuelFlags}
+                    </td>
+                    <td className="num">{s.openObligations}</td>
+                    <td className="num">{s.lowStockCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Priority To-Do List */}
       <div className="card flush">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Needs your attention</h2>
+            <h2 className="card-title">Action Items</h2>
             <p className="card-sub">
               {data.requiresAttention.length === 0
-                ? "Nothing is open."
-                : `${data.requiresAttention.length} open item${data.requiresAttention.length === 1 ? "" : "s"}${urgent > 0 ? `, ${urgent} urgent` : ""}. Click one to open it.`}
+                ? "Everything is balanced and caught up."
+                : `${data.requiresAttention.length} open item${data.requiresAttention.length === 1 ? "" : "s"}${urgent > 0 ? `, ${urgent} urgent` : ""}. Click any item to resolve it.`}
             </p>
           </div>
         </div>
@@ -233,41 +481,6 @@ export function DashboardView({
             ))}
           </ul>
         )}
-      </div>
-
-      <div className="card flush">
-        <div className="card-header">
-          <h2 className="card-title">Stores</h2>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Store</th>
-                <th className="num">Fuel to look at</th>
-                <th className="num">Bills open</th>
-                <th className="num">Low stock</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.storeComparison.map((s) => (
-                <tr key={s.locationId}>
-                  <td>
-                    <span className="store-tag">{s.code}</span>
-                    <span className="muted" style={{ marginLeft: "0.5rem" }}>
-                      {s.name}
-                    </span>
-                  </td>
-                  <td className="num" style={{ color: s.fuelFlags > 0 ? "var(--danger-text)" : undefined, fontWeight: s.fuelFlags > 0 ? 600 : 400 }}>
-                    {s.fuelFlags}
-                  </td>
-                  <td className="num">{s.openObligations}</td>
-                  <td className="num">{s.lowStockCount}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </div>
     </div>
   );

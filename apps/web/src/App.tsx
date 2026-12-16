@@ -4,13 +4,22 @@ import {
   Bot,
   Cable,
   Clock,
+  FileSpreadsheet,
   Folder,
   Fuel,
   Inbox,
   LayoutDashboard,
   LogOut,
+  Moon,
   Package,
+  Plus,
+  Receipt,
+  ScanText,
+  ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  Sun,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { apiRequest, errorText } from "./api.ts";
@@ -22,6 +31,7 @@ import { FounderStudioView } from "./features/FounderStudioView.tsx";
 import { EmployeeFuelView, FuelView } from "./features/FuelView.tsx";
 import { IntegrationsView } from "./features/IntegrationsView.tsx";
 import { InventoryView } from "./features/InventoryView.tsx";
+import { OcrScannerView } from "./features/OcrScannerView.tsx";
 import { ReviewCenterView } from "./features/ReviewCenterView.tsx";
 import { VaultView } from "./features/VaultView.tsx";
 import { WorkforceView } from "./features/WorkforceView.tsx";
@@ -70,6 +80,7 @@ function pushUrlState(next: UrlState) {
 
 const NAV_ICONS: Record<string, LucideIcon> = {
   overview: LayoutDashboard,
+  ocr: Receipt,
   review: Inbox,
   fuel: Fuel,
   fuel_log: Fuel,
@@ -101,6 +112,13 @@ function getInitials(name: string): string {
 
 export function App() {
   const initialUrl = readUrlState();
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      return localStorage.getItem("bos-theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
   const [token, setToken] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -111,12 +129,31 @@ export function App() {
   const [dateFrom, setDateFrom] = useState(initialUrl.from);
   const [dateTo, setDateTo] = useState(initialUrl.to);
   const [returnedFromToday, setReturnedFromToday] = useState(false);
+  const [showNewMenu, setShowNewMenu] = useState(false);
 
   const [loginError, setLoginError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   const [offlineCount, setOfflineCount] = useState(() => getQueuedAttendancePunches().length);
   const [syncNote, setSyncNote] = useState("");
   const [navCounts, setNavCounts] = useState<NavCounts>({ inbox: 0, fuel: 0 });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("bos-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!showNewMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowNewMenu(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showNewMenu]);
 
   // Sync browser back/forward navigation with state
   useEffect(() => {
@@ -165,13 +202,29 @@ export function App() {
     }
   }
 
+  async function quickDevLogin() {
+    const devEmail = "owner@starmike-synth.local";
+    const devPass = "BusinessOS-Dev-2026!";
+    setEmail(devEmail);
+    setPassword(devPass);
+    setLoginError("");
+    try {
+      const data = await apiRequest<{ accessToken: string }>("/auth/login", {
+        method: "POST",
+        body: { email: devEmail, password: devPass },
+      });
+      setToken(data.accessToken);
+    } catch (err) {
+      setLoginError(errorText(err));
+    }
+  }
+
   useEffect(() => {
     if (!token) return;
     apiRequest<MeResponse>("/me", { token })
       .then((profile) => {
         setMe(profile);
         const urlState = readUrlState();
-        // Validate any store in URL is accessible to this user
         const allowedStore =
           urlState.store && profile.accessibleLocations.some((l) => l.id === urlState.store)
             ? urlState.store
@@ -194,7 +247,6 @@ export function App() {
       .catch((err) => setLoginError(errorText(err)));
   }, [token]);
 
-  // Small numbers next to Inbox and Fuel in the menu.
   useEffect(() => {
     if (!token || !me?.activeOrganizationId || me.activeRole === "employee") return;
     apiRequest<{ kpis: { inboxPendingCount?: number; fuelFlagsCount?: number } }>("/dashboard/overview", { token })
@@ -219,42 +271,101 @@ export function App() {
   if (!token || !me) {
     return (
       <div className="login-shell">
-        <main className="login-card">
-          <div className="brand-lockup">
-            <div className="brand-mark">B</div>
-            <span>BusinessOS</span>
-          </div>
-          <h1>Sign in</h1>
-          <p className="muted" style={{ margin: "0 0 1.25rem" }}>
-            Use your work email and password.
-          </p>
+        <button
+          type="button"
+          className="btn btn-sm login-theme-btn"
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        >
+          {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+          {theme === "dark" ? "Light" : "Dark"}
+        </button>
 
-          {loginError && (
-            <div role="alert" className="alert-banner error">
-              {loginError}
+        <div className="login-grid">
+          <section className="login-showcase">
+            <div className="login-eyebrow">
+              <FileSpreadsheet size={14} />
+              <span>Bookkeeping &amp; Multi-Store Operations</span>
             </div>
-          )}
+            <h2 className="login-hero-title">Simple, visual books for every store, receipt, and fuel load.</h2>
+            <p className="login-hero-sub">
+              Snap or drop PDF invoices, match vendor charges against delivery-day pricing, post bills and inventory in one click, and see every store at a glance.
+            </p>
+            <div className="login-feature-grid">
+              <div className="login-feature-pill">
+                <Receipt />
+                <div>
+                  <strong>Receipt &amp; Invoice OCR</strong>
+                  <span>Read tables &amp; post to books fast</span>
+                </div>
+              </div>
+              <div className="login-feature-pill">
+                <Fuel />
+                <div>
+                  <strong>Fuel Price Audit</strong>
+                  <span>Catch overcharges &amp; claim credits</span>
+                </div>
+              </div>
+              <div className="login-feature-pill">
+                <Package />
+                <div>
+                  <strong>Inventory &amp; Stock</strong>
+                  <span>Auto-receive items from scans</span>
+                </div>
+              </div>
+              <div className="login-feature-pill">
+                <ShieldCheck />
+                <div>
+                  <strong>Bills &amp; Compliance</strong>
+                  <span>Clear calendars &amp; vendor due dates</span>
+                </div>
+              </div>
+            </div>
+          </section>
 
-          <form onSubmit={handleLogin} style={{ display: "grid", gap: "0.85rem" }}>
-            <label>
-              Email
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username" />
-            </label>
-            <label>
-              Password
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                autoComplete="current-password"
-              />
-            </label>
-            <button type="submit" className="btn btn-primary" style={{ marginTop: "0.35rem", minHeight: 42 }}>
-              Sign in
-            </button>
-          </form>
-        </main>
+          <main className="login-card">
+            <div className="brand-lockup">
+              <div className="brand-mark">B</div>
+              <span>BusinessOS Books</span>
+            </div>
+            <h1>Sign in</h1>
+            <p className="muted" style={{ margin: "0 0 1.25rem" }}>
+              Use your work email and password.
+            </p>
+
+            {loginError && (
+              <div role="alert" className="alert-banner error">
+                {loginError}
+              </div>
+            )}
+
+            <form onSubmit={handleLogin} style={{ display: "grid", gap: "0.85rem" }}>
+              <label>
+                Email
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username" />
+              </label>
+              <label>
+                Password
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                />
+              </label>
+              <button type="submit" className="btn btn-primary" style={{ marginTop: "0.35rem", minHeight: 42 }}>
+                Sign in
+              </button>
+              {import.meta.env.DEV ? (
+                <button type="button" className="btn" style={{ minHeight: 40 }} onClick={() => void quickDevLogin()}>
+                  <Sparkles size={15} />
+                  Quick Dev Sign-In (Owner)
+                </button>
+              ) : null}
+            </form>
+          </main>
+        </div>
       </div>
     );
   }
@@ -268,16 +379,17 @@ export function App() {
   const navItems: Array<{ key: string; label: string; count?: number; alert?: boolean; section?: string }> = [
     ...(manager
       ? [
-          { key: "overview", label: "Today" },
-          { key: "review", label: "Inbox", count: navCounts.inbox },
-          { key: "fuel", label: "Fuel", count: navCounts.fuel, alert: navCounts.fuel > 0 },
-          { key: "vault", label: "Bills & Renewals" },
-          { key: "inventory", label: "Inventory" },
+          { key: "overview", label: "Business Overview" },
+          { key: "ocr", label: "Receipts & OCR", section: "Bookkeeping" },
+          { key: "fuel", label: "Fuel Audit", count: navCounts.fuel, alert: navCounts.fuel > 0, section: "Bookkeeping" },
+          { key: "vault", label: "Bills & Renewals", section: "Bookkeeping" },
+          { key: "inventory", label: "Inventory & Stock", section: "Bookkeeping" },
+          { key: "review", label: "Document Inbox", count: navCounts.inbox, section: "Bookkeeping" },
         ]
       : []),
-    ...(hasTenantScope ? [{ key: "workforce", label: isEmployee ? "My shifts" : "Workforce" }] : []),
+    ...(hasTenantScope ? [{ key: "workforce", label: isEmployee ? "My shifts" : "Workforce", section: manager ? "Operations" : undefined }] : []),
     ...(hasTenantScope && isEmployee ? [{ key: "fuel_log", label: "Fuel delivery" }] : []),
-    ...(manager ? [{ key: "integrations", label: "Connections" }] : []),
+    ...(manager ? [{ key: "integrations", label: "Connections", section: "Operations" }] : []),
     ...(me.user.isPlatformAdmin ? [{ key: "founder", label: "Customize", section: "Admin" }] : []),
     ...(me.user.isPlatformAdmin ? [{ key: "aiops", label: "Rules and AI", section: "Admin" }] : []),
   ];
@@ -291,7 +403,14 @@ export function App() {
     });
   }
 
+  function launchQuickDestination(tab: string) {
+    setShowNewMenu(false);
+    setReturnedFromToday(false);
+    updateRoute({ tab, record: "" });
+  }
+
   const roleLabel = me.user.isPlatformAdmin ? "Admin" : isEmployee ? "Team member" : (me.activeRole ?? "").replace(/_/g, " ");
+  const activeNavLabel = navItems.find((item) => item.key === activeTab)?.label ?? "Workspace";
 
   return (
     <div className="app-shell">
@@ -301,9 +420,19 @@ export function App() {
             <div className="brand-mark">{getInitials(activeOrgName)}</div>
             <div style={{ minWidth: 0 }}>
               <div className="sidebar-org-name">{activeOrgName}</div>
-              <div className="sidebar-org-sub">BusinessOS</div>
+              <div className="sidebar-org-sub">
+                <span className="live-dot" />
+                <span>BusinessOS Books</span>
+              </div>
             </div>
           </div>
+
+          {manager && (
+            <button type="button" className="qb-new-btn" onClick={() => setShowNewMenu(true)}>
+              <Plus />
+              <span>New</span>
+            </button>
+          )}
 
           {navItems.map((item, i) => (
             <div key={item.key}>
@@ -330,7 +459,7 @@ export function App() {
             <div style={{ fontSize: "0.82rem", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {me.user.displayName}
             </div>
-            <div style={{ fontSize: "0.72rem", color: "var(--muted)", textTransform: "capitalize" }}>{roleLabel}</div>
+            <div style={{ fontSize: "0.72rem", color: "#8c97a6", textTransform: "capitalize" }}>{roleLabel}</div>
           </div>
           <button
             type="button"
@@ -350,6 +479,11 @@ export function App() {
       <div className="main-col">
         <header className="topbar">
           <div className="topbar-controls">
+            <span className="topbar-crumb hide-on-mobile">
+              <NavIcon name={activeTab} />
+              <span>{activeNavLabel}</span>
+            </span>
+
             {me.memberships.length > 1 && (
               <select aria-label="Company" value={me.activeOrganizationId ?? ""} onChange={(e) => switchOrganization(e.target.value)}>
                 {me.memberships.map((m) => (
@@ -402,6 +536,21 @@ export function App() {
                 Send {offlineCount} saved clock {offlineCount === 1 ? "punch" : "punches"}
               </button>
             )}
+            {manager && activeTab !== "ocr" && (
+              <button type="button" className="btn btn-sm btn-primary hide-on-mobile" onClick={() => launchQuickDestination("ocr")}>
+                <ScanText />
+                <span>Scan Receipt</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            >
+              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
             <button
               type="button"
               className="btn btn-sm hide-on-mobile"
@@ -415,7 +564,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="content" key={refreshTick}>
+        <main className="content" key={`${activeTab}-${refreshTick}`}>
           {returnedFromToday && activeTab !== "overview" && (
             <div style={{ marginBottom: "0.75rem" }}>
               <button
@@ -427,7 +576,7 @@ export function App() {
                 }}
               >
                 <ArrowLeft />
-                Back to Today
+                Back to Business Overview
               </button>
             </div>
           )}
@@ -480,6 +629,16 @@ export function App() {
               selectedRecordId={selectedRecordId}
             />
           )}
+          {activeTab === "ocr" && hasTenantScope && (
+            <OcrScannerView
+              token={token}
+              locations={me.accessibleLocations}
+              selectedLocationId={selectedLocationId}
+              selectedRecordId={selectedRecordId}
+              onSelectRecord={(recId) => updateRoute({ record: recId })}
+              onNavigate={(tab) => updateRoute({ tab, record: "" })}
+            />
+          )}
           {activeTab === "workforce" && hasTenantScope && (
             <WorkforceView
               token={token}
@@ -495,6 +654,84 @@ export function App() {
           {activeTab === "aiops" && me.user.isPlatformAdmin && <AiOpsWorkflowView token={token} />}
         </main>
       </div>
+
+      {showNewMenu && (
+        <div className="qb-new-menu-backdrop" onClick={() => setShowNewMenu(false)}>
+          <div className="qb-new-menu" role="dialog" aria-label="Create or record" onClick={(e) => e.stopPropagation()}>
+            <div className="qb-new-menu-head">
+              <div>
+                <strong style={{ fontSize: "1rem" }}>What would you like to record?</strong>
+                <div className="small muted">Jump straight into any BusinessOS accounting or store workflow.</div>
+              </div>
+              <button type="button" className="btn btn-sm btn-ghost" aria-label="Close" onClick={() => setShowNewMenu(false)}>
+                <X />
+              </button>
+            </div>
+            <div className="qb-new-menu-cols">
+              <div>
+                <div className="qb-new-col-title">Receipts &amp; Bills</div>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("ocr")}>
+                  <Receipt />
+                  <div>
+                    <strong>Scan Receipt or Invoice</strong>
+                    <span>Upload PDF or photo into OCR ledger</span>
+                  </div>
+                </button>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("vault")}>
+                  <Folder />
+                  <div>
+                    <strong>Bill or License Due Date</strong>
+                    <span>Track utility bills, permits &amp; renewals</span>
+                  </div>
+                </button>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("review")}>
+                  <Inbox />
+                  <div>
+                    <strong>Document Inbox</strong>
+                    <span>Check uploaded email &amp; file packets</span>
+                  </div>
+                </button>
+              </div>
+
+              <div>
+                <div className="qb-new-col-title">Fuel &amp; Inventory</div>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("fuel")}>
+                  <Fuel />
+                  <div>
+                    <strong>Fuel Delivery / Invoice</strong>
+                    <span>Log BOL gallons or check vendor pricing</span>
+                  </div>
+                </button>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("inventory")}>
+                  <Package />
+                  <div>
+                    <strong>Receive Merchandise Stock</strong>
+                    <span>Enter stock receipts &amp; adjust counts</span>
+                  </div>
+                </button>
+              </div>
+
+              <div>
+                <div className="qb-new-col-title">Operations</div>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("workforce")}>
+                  <Clock />
+                  <div>
+                    <strong>Shifts &amp; Time Cards</strong>
+                    <span>See who is clocked in &amp; attendance</span>
+                  </div>
+                </button>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("integrations")}>
+                  <Cable />
+                  <div>
+                    <strong>Email &amp; Sync Feeds</strong>
+                    <span>Connect vendor invoice forwarding</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {hasTenantScope && !isEmployee && (
         <ChatbotDrawer

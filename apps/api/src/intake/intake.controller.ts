@@ -10,14 +10,16 @@ import {
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import {
-  createAiProviderFromEnv,
-  findFields,
+  countUploadPages,
+  groupOpenAIPages,
+  openAIConfigured,
   groupDocument,
-  managedExpense,
+  readWithOpenAI,
+  supportsOpenAI,
   prepareUpload,
   readDocument,
+  type DocumentReading,
   type FoundField,
-  type FoundLineItem,
   type SuggestedDocumentKind,
 } from "@businessos/integrations";
 import { ERROR_CODES, PERMISSIONS, roleHasPermission } from "@businessos/shared";
@@ -41,7 +43,7 @@ const intakeSchema = z.object({
     .default("auto"),
   locationId: z.string().uuid().optional(),
   pageStarts: z.array(z.number().int().positive()).optional(),
-  useManagedExtraction: z.boolean().default(false),
+  useOpenAI: z.boolean().default(false),
   /** Keep the file and read it, with no Inbox review. Used for a ticket photo attached while logging a delivery. */
   attachOnly: z.boolean().optional().default(false),
 });
@@ -123,7 +125,8 @@ const PROMPT_INJECTION = /ignore\s+(all\s+)?previous\s+instructions|system\s+pro
 @RequireTenantScope()
 @Controller("intake")
 export class IntakeController {
-  private readonly aiAdapter = createAiProviderFromEnv();
+  @Get("reader")
+  reader() { return { openAIConfigured: openAIConfigured() }; }
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -235,75 +238,68 @@ export class IntakeController {
     const priorTask = priorVersion?.reviewTasks[0];
     if (priorVersion && priorTask && !parsed.data.attachOnly) return {savedTargetType:"review_task",savedTargetId:priorTask.id,documentId:priorVersion.documentId,documentVersionId:priorVersion.id,resolvedCategory:"general_document",locationCode:location.code,summaryMessage:"This file already has an Inbox review. Open it to correct grouping or values.",duplicate:true,extracted:priorTask.proposedData};
 
-    // 1. Read the file here. No file content leaves this server in this step.
     const startedAt = Date.now();
-    const reading = await readDocument({ bytes, mimeType, fileName });
-    if (reading.method === "plain_text") reading.pages = reading.text.split("\f").length;
-    let groups = groupDocument(reading, parsed.data.pageStarts);
-    if (parsed.data.pageStarts?.some(p => p > reading.pages)) throw new BadRequestException("A page boundary is outside this file");
-    if (parsed.data.useManagedExtraction) {
-      if (process.env.DOCUMENT_EXTRACTION_PROVIDER !== "aws_textract") throw new BadRequestException("Managed extraction is not configured on this server");
-      const cap = Math.max(1, Math.min(100, Number(process.env.DOCUMENT_EXTRACTION_MAX_PAGES) || 40));
-      if (reading.pages > cap) throw new BadRequestException("File exceeds the paid page limit");
-      const dailyCap = Math.max(1,Number(process.env.DOCUMENT_EXTRACTION_DAILY_PAGE_LIMIT)||500);
-      await this.prisma.$transaction(async tx => {
-        await tx.$queryRaw`SELECT id FROM "Organization" WHERE id=${orgId}::uuid FOR UPDATE`;
-        const reservations=await tx.processingJob.findMany({where:{organizationId:orgId,jobType:"expense_page_reservation",createdAt:{gte:new Date(new Date().toISOString().slice(0,10)+"T00:00:00Z")}}});
-        const reserved=reservations.reduce((n,r)=>n+Number((r.payload as {pages?:number}).pages??0),0);
-        if(reserved+reading.pages>dailyCap)throw new BadRequestException("Daily managed extraction page budget reached. Use local reading or try another day.");
-        await tx.processingJob.create({data:{organizationId:orgId,jobType:"expense_page_reservation",status:"received",maxAttempts:1,idempotencyKey:crypto.randomUUID(),payload:{pages:reading.pages}}});
-      });
-      try { groups = await managedExpense(bytes, mimeType, cap); }
-      catch { reading.warnings.push("Managed extraction failed. Local results retained for manual review. Some attempted pages may be billed."); }
+    let ai: Awaited<ReturnType<typeof readWithOpenAI>> | undefined;
+    let fallback = "";
+    // Only a new, explicitly opted-in review may send content. Old queue jobs and ticket attachments stay local.
+    if (parsed.data.useOpenAI && !parsed.data.attachOnly) {
+      if (!openAIConfigured()) fallback = "OpenAI is not configured.";
+      else if (!supportsOpenAI(mimeType)) fallback = "OpenAI needs a PDF, JPEG, PNG or WebP.";
+      else {
+        const pages = await countUploadPages(bytes, mimeType).catch(() => 0);
+        if (pages && parsed.data.pageStarts?.some(p => p > pages)) throw new BadRequestException("A page boundary is outside this file");
+        const cap = Math.max(1, Math.min(100, Number(process.env.DOCUMENT_EXTRACTION_MAX_PAGES) || 40));
+        if (!pages || pages > cap) fallback = "Could not verify this file within the OpenAI page limit.";
+        else {
+          const dailyCap = Math.max(1,Number(process.env.DOCUMENT_EXTRACTION_DAILY_PAGE_LIMIT)||500);
+          const reservedPages = await this.prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Organization" WHERE id=${orgId}::uuid FOR UPDATE`;
+            const reservations=await tx.processingJob.findMany({where:{organizationId:orgId,jobType:"expense_page_reservation",createdAt:{gte:new Date(new Date().toISOString().slice(0,10)+"T00:00:00Z")}}});
+            const reserved=reservations.reduce((n,r)=>n+Number((r.payload as {pages?:number}).pages??0),0);
+            if(reserved+pages>dailyCap)return false;
+            await tx.processingJob.create({data:{organizationId:orgId,jobType:"expense_page_reservation",status:"received",maxAttempts:1,idempotencyKey:crypto.randomUUID(),payload:{pages:pages}}});
+            return true;
+          });
+          if (!reservedPages) fallback = "Daily OpenAI page limit reached.";
+          else {
+            try {
+              ai = await readWithOpenAI(bytes, mimeType, pages);
+              if (!ai.pages) fallback = "OpenAI returned incomplete or invalid results. Token charges may apply.";
+            } catch {
+              fallback = "OpenAI could not read this upload. Check the API key, billing or connection. Token charges may apply.";
+            }
+          }
+        }
+      }
     }
-    const found = findFields(reading.text);
-    const fields: FoundField[] = [...found.fields];
-    const lineItems: FoundLineItem[] = found.lineItems;
+    let reading: DocumentReading;
+    if (ai?.pages) {
+      const pageReadings = ai.pages.map(p => ({
+        page: p.page, method: "openai" as const, confidence: null,
+        text: [...p.fields, ...p.lineItems].map(v => v.evidence).join("\n"),
+      }));
+      reading = { method: "openai", text: pageReadings.map(p => p.text).join("\f"),
+        pages: pageReadings.length, pageReadings, ocrConfidence: null, warnings: [] };
+    } else {
+      try { reading = await readDocument({ bytes, mimeType, fileName }); }
+      catch {
+        reading = { method: "unreadable", text: "", pages: 1, ocrConfidence: null, warnings: ["Cannot read this file. Enter values manually."] };
+      }
+      if (reading.method === "plain_text") reading.pages = reading.text.split("\f").length;
+      if (fallback) reading.warnings.unshift(fallback + " Using local results for manual review.");
+    }
+    if (parsed.data.pageStarts?.some(p => p > reading.pages)) throw new BadRequestException("A page boundary is outside this file");
+    const groups = ai?.pages ? groupOpenAIPages(ai.pages, parsed.data.pageStarts) : groupDocument(reading, parsed.data.pageStarts);
+    const found = groups[0]!;
+    const { fields, lineItems } = found;
     const warnings = [...reading.warnings];
     if (PROMPT_INJECTION.test(reading.text)) {
       warnings.push("The file contains text that looks like instructions to a computer. It was treated as plain text.");
     }
-
-    // 2. Optional: a configured AI model may add values the reader missed. A person still reviews them.
-    let aiUsage: { provider: string; model: string; inputTokens: number; outputTokens: number; latencyMs: number; isMock: boolean } | null = null;
-    if (!this.aiAdapter.isMock && groups.length === 1 && !parsed.data.useManagedExtraction && (reading.text.trim().length > 0 || mimeType.startsWith("image/"))) {
-      try {
-        const ai = await this.aiAdapter.extract(
-          { organizationId: orgId, documentVersionId: "pending", mimeType, fileName, textContent: reading.text.slice(0, 12000), ...(mimeType.startsWith("image/") ? { imageBase64: bytes.toString("base64") } : {}) },
-          { invoiceNumber: "string", bolReference: "string", invoiceDate: "date", deliveryDate: "date", dueDate: "date", expiryDate: "date", total: "decimal", vendor: "string", accountNumber: "string" },
-          { schemaVersion: 2, modelTier: "fast" },
-        );
-        aiUsage = ai.usage;
-        for (const [key, value] of Object.entries(ai.extracted)) {
-          if (value === null || value === undefined || value === "" || fields.some((f) => f.key === key)) continue;
-          fields.push({ key, label: key.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()), value: String(value), type: "text", evidence: "Suggested by the AI model. Check it against the file." });
-        }
-        warnings.push(...ai.warnings);
-      } catch {
-        warnings.push("The AI model did not answer. The values below come from the local reader only.");
-      }
-    }
-
-    if (aiUsage && groups.length === 1) groups[0]!.fields = fields;
+    const aiUsage = ai?.usage;
     const hinted = HINT_TO_CATEGORY[parsed.data.targetHint] ?? null;
-    let category: Category = hinted ?? categoryFromKind(found.kind, reading.text);
-    if (parsed.data.targetHint === "fuel" && category !== "fuel_invoice") category = found.kind === "fuel_invoice" ? "fuel_invoice" : "fuel_delivery";
-    if (!hinted && found.kind === "other") {
-      const second = await this.aiAdapter.classify(
-        { organizationId: orgId, documentVersionId: "pending", mimeType, fileName, textContent: reading.text || fileName },
-        1,
-      );
-      const map: Record<string, Category> = {
-        fuel_delivery: "fuel_delivery",
-        utility_bill: "utility_bill",
-        inventory_receipt: "inventory_receipt",
-        license: "license",
-        insurance_permit: "insurance_permit",
-      };
-      const pick = map[second.documentType] ?? "general_document";
-      // The keyword classifier files any "invoice" as fuel. Only accept fuel when fuel words are present.
-      category = pick === "fuel_delivery" && !/\b(gal|gallons?|bol|diesel|fuel|unleaded|ulsd)\b/i.test(`${fileName} ${reading.text}`) ? "general_document" : pick;
-    }
+    let category: Category = hinted ?? categoryFromKind(found.kind, found.text);
+    if (parsed.data.targetHint === "fuel" && category !== "fuel_invoice") category = "fuel_delivery";
     if (!hinted && category === "utility_bill" && lineItems.filter((l) => l.unit && /case|cs|pk|pack|ea|each/i.test(l.unit)).length > 0) {
       category = "inventory_receipt";
     }
@@ -444,12 +440,12 @@ export class IntakeController {
           organizationId: orgId,
           documentVersionId: savedVersionId,
           schemaVersion: 2,
-          providerName: aiUsage ? aiUsage.provider : "local-reader",
-          modelName: aiUsage ? aiUsage.model : reading.method,
+          providerName: ai?.pages ? "openai" : "local-reader",
+          modelName: ai?.pages ? ai.usage.model : reading.method,
           isMock: false,
           documentType: category,
-          extractedPayload: { ...legacy, ...details } as unknown as Prisma.InputJsonValue,
-          evidence: fields.map((f) => ({ field: f.key, page: 1, text: f.evidence })) as Prisma.InputJsonValue,
+          extractedPayload: { ...legacy, ...details, ...(ai?.pages ? { openAIPages: ai.pages } : {}) } as unknown as Prisma.InputJsonValue,
+          evidence: groups.flatMap(g => g.fields.map(f => ({ field: f.key, page: Number(f.evidence.match(/^Page (\d+) ·/)?.[1] ?? g.pages[0]), text: f.evidence }))) as Prisma.InputJsonValue,
           warnings: warnings as Prisma.InputJsonValue,
         },
       });
@@ -463,7 +459,7 @@ export class IntakeController {
         warnings,
         textPreview,
       };
-      const count = fields.length + lineItems.length;
+      const count = groups.reduce((n, g) => n + g.fields.length + g.lineItems.length, 0);
       if (parsed.data.attachOnly) {
         return {
           savedTargetType: "document",
@@ -512,7 +508,7 @@ export class IntakeController {
         tasks.push(task);
       }
       const task = tasks[0]!;
-      const how =
+      const how = reading.method === "openai" ? "read it with OpenAI" :
         reading.method === "image_ocr" ? "read the photo with OCR" : reading.method === "pdf_ocr" ? "read the scanned PDF with OCR" : reading.method === "unreadable" ? "could not read text from it" : "read its text";
       return {
         savedTargetType: "review_task",
@@ -521,7 +517,7 @@ export class IntakeController {
         documentVersionId: savedVersionId,
         resolvedCategory: category,
         locationCode: location.code,
-        summaryMessage:
+        summaryMessage: fallback ? `Saved "${fileName}" for manual review in Inbox. ${fallback} Used the local reader.` :
           reading.method === "unreadable"
             ? `Saved "${fileName}". BusinessOS ${how}. Open Inbox to type the details next to the file.`
             : `Saved "${fileName}" as ${tasks.length} review(s) and ${how}: ${count} value${count === 1 ? "" : "s"} found. Check them in Inbox.`,

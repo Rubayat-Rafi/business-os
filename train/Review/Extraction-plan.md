@@ -1,21 +1,20 @@
 # BusinessOS | Shop 1 receiving and fuel plan
 
-**Decision record · 12 December 2026 · Private working copy**
+**Decision record · 13 December 2026 · Private working copy**
 
 Open [Receiving review](Receiving-review.html) in a browser. The tables are local transcriptions and examples. CSV exports contain draft data. Keep the folder structure intact for the source links. The report does not update BusinessOS.
 
 ## Decision
 
-Buy document recognition for hard scans after testing it on approved examples. Keep the original files, simple text readers, validation, corrections, store matching and gallon calculations in BusinessOS. Start with **Amazon Textract AnalyzeExpense** for scanned merchandise invoices and receipts. Keep the service behind a provider interface. Do not train a model or sign a long contract on this evidence. The app and database can remain local. A cloud reader still sends selected document content outside the store.
+Use **OpenAI** for selected scanned invoices, receipts and mixed packets. Keep original files, local reading, validation, corrections, store matching and gallon calculations in BusinessOS. The database stays local. Selecting OpenAI sends the full file to the API for processing. Every draft requires review.
 
 | Route | Use | Decision criterion |
 |---|---|---|
 | Existing PDF reader, local rules and Tesseract | Good digital PDFs, pasted messages, offline fallback | Keep when all required fields have page evidence and arithmetic checks pass. Route uncertain results to review. |
-| [AWS expense extraction](https://docs.aws.amazon.com/textract/latest/dg/invoices-receipts.html) | Merchandise headers and line items including quantity and unit price | First paid test. Measure corrected minutes per invoice and page coverage. No accuracy assumptions. |
-| Vision model with [structured output](https://developers.openai.com/api/docs/guides/structured-outputs) | Compare on difficult slips, handwriting and mixed layouts | Add only if it reduces corrections at acceptable cost. Require nullable fields and source references. A valid output shape can contain wrong numbers. |
+| [OpenAI PDF input](https://developers.openai.com/api/docs/guides/file-inputs) and [structured output](https://developers.openai.com/api/docs/guides/structured-outputs) | Mixed layouts, difficult scans, credits and fuel tickets | Test correction time, page coverage and token usage. Check every number against the printed evidence. |
 | Custom OCR or model training | Repeated unresolved layouts | Revisit only after collecting a representative, permissioned set of corrected documents and measuring the remaining manual cost. |
 
-[AWS’s Oregon pricing example](https://aws.amazon.com/textract/pricing/) uses $0.01 per AnalyzeExpense page in the first million. At that rate, 131 merchandise pages cost about **$1.31** per pass. Even 149 pages cost $1.49. A monthly 1,000 pages costs $10 for one pass before retries, cloud storage, other services and staff time. Those estimates exclude vision model use. Compare cost per **approved invoice**, including corrections. No paid service was tested here.
+Use actual input and output token counts with [model pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini). Compare total cost per **approved invoice**, including corrections. No paid service was tested here.
 
 ## What the local test found
 
@@ -50,7 +49,7 @@ Ran the current source functions `readDocument` and `findFields` directly, once 
 2. Store vendor, ship-to, invoice number as text, date, due date, subtotal, tax, discounts, fees, deposits, credits and total. Item rows need printed description, SKU/UPC as text, quantity, case/each unit, pack size, rate, extension and optional internal product. Keep ambiguous flavors and units unresolved. A delivery surcharge or “fuel charge” on merchandise never creates a fuel drop.
 3. Extract evidence per field including page, region, original text, method, confidence if available, and correction history. Block posting on missing required values, duplicate candidates or unexplained totals. Compare all extended amounts with totals to the cent after supplier rounding. Show credits separately. Require a person to approve before payables or inventory change.
 4. Add a document extraction adapter in `packages/integrations`. Current intake supplies at most 12,000 characters of text to the optional extractor when text exists. Buying a key alone leaves image reading and page splitting unresolved.
-5. With the owner’s approval for third-party processing, try selected rendered pages through the [single-page route](https://docs.aws.amazon.com/textract/latest/dg/limits-document.html) within size limits. Reassemble results using local page IDs. [Asynchronous expense processing](https://docs.aws.amazon.com/textract/latest/dg/API_StartExpenseAnalysis.html) requires S3. Use it only with approved private storage, restricted access and a deletion schedule. Allow local-only processing, retry limits, duplicate suppression, a spending cap and manual fallback.
+5. Use the [receiving setup](../../docs/runbooks/receiving-extraction.md) to test OpenAI on approved examples. Review each page, record token counts and check manual fallback.
 6. Compare the same examples locally and through the approved provider. Include different vendors, poor scans, one credit, a long packet, small receipts and held-out new photos. Track exact invoice ID, total, grade and gallon accuracy, correct row counts, missed credits, wrong stores, review time and cost. Use a proposed target of halving median correction time, zero silent page loss and zero cross-store matches in testing. Keep manual review for every posting.
 
 ### 3. Add the fuel differences table to the existing Fuel screen

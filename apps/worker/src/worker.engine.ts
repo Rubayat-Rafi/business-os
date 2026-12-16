@@ -12,7 +12,7 @@ export class WorkerEngine {
     const jobs = await this.prisma.processingJob.findMany({
       where: {
         status: "queued",
-        jobType: { not: "packet_intake" },
+        jobType: { notIn: ["packet_intake", "ocr_scan_queue"] },
         scheduledAt: { lte: new Date() },
       },
       orderBy: { scheduledAt: "asc" },
