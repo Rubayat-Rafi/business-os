@@ -15,8 +15,9 @@ coverage/
 *.pem
 *.key
 
-# All PDFs and local invoice OCR outputs stay local. Plans, notices and review files are tracked.
+# All PDFs, training folders, and local invoice OCR outputs stay local.
 *.[pP][dD][fF]
+train/
 _ocr_output/
 **/_ocr_output/
 __pycache__/
