@@ -4,7 +4,7 @@ import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
 import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
-import { Badge, Empty, dateTime, storeLabel, type Tone } from "../components/ui.tsx";
+import { Badge, Empty, ListSkeleton, TableSkeleton, dateTime, storeLabel, type Tone } from "../components/ui.tsx";
 
 type Kind =
   | "fuel_delivery"
@@ -485,7 +485,17 @@ export function ReviewCenterView({
         </div>
       </div>
 
-      {!selectedLocationId && <label>Receiving store<select value={uploadStore} onChange={e=>setUploadStore(e.target.value)}><option value="">Choose a store</option>{locations.map(l=><option key={l.id} value={l.id}>{storeLabel(l)}</option>)}</select></label>}
+      {!selectedLocationId && (
+        <div className="card" style={{ padding: "1rem 1.25rem" }}>
+          <label style={{ maxWidth: 340 }}>
+            Receiving store
+            <select value={uploadStore} onChange={e=>setUploadStore(e.target.value)}>
+              <option value="">Choose a store</option>
+              {locations.map(l=><option key={l.id} value={l.id}>{storeLabel(l)}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
       <PdfDropSave
         token={token}
         targetHint="auto"
@@ -500,8 +510,27 @@ export function ReviewCenterView({
         }}
       />
 
-      {active && editable && <details><summary>Correct the document grouping</summary><p>Enter the starting page of every document, including 1. This replaces unapproved reviews and their corrections for this file.</p><input aria-label="Document starting pages" value={boundaries} onChange={e=>setBoundaries(e.target.value)} placeholder="1, 4, 7" /><button type="button" className="btn" onClick={async()=>{try{setBusy(true);const res=await apiRequest<{reviewIds:string[]}>(`/review/tasks/${active.id}/regroup`,{token,method:"POST",body:{starts:boundaries.split(",").map(s=>Number(s.trim()))}});await refresh(res.reviewIds[0]);}catch(e){setError(errorText(e));}finally{setBusy(false);}}}>Apply grouping</button></details>}
-      {sourcePages && <p className="hint">Current review covers original page(s) {sourcePages}. Verify the document boundary against the preview.</p>}
+      {active && editable && (
+        <details className="card" style={{ padding: "0.9rem 1.2rem" }}>
+          <summary>Correct the document grouping</summary>
+          <p className="small muted" style={{ margin: "0.5rem 0 0.65rem" }}>
+            Enter the starting page of every document, including 1. This replaces unapproved reviews and their corrections for this file.
+          </p>
+          <div className="row">
+            <input
+              aria-label="Document starting pages"
+              value={boundaries}
+              onChange={e=>setBoundaries(e.target.value)}
+              placeholder="1, 4, 7"
+              style={{ maxWidth: 240 }}
+            />
+            <button type="button" className="btn btn-sm" onClick={async()=>{try{setBusy(true);const res=await apiRequest<{reviewIds:string[]}>(`/review/tasks/${active.id}/regroup`,{token,method:"POST",body:{starts:boundaries.split(",").map(s=>Number(s.trim()))}});await refresh(res.reviewIds[0]);}catch(e){setError(errorText(e));}finally{setBusy(false);}}}>
+              Apply grouping
+            </button>
+          </div>
+        </details>
+      )}
+      {sourcePages && <p className="hint" style={{ margin: "0 0 0.85rem" }}>Current review covers original page(s) {sourcePages}. Verify the document boundary against the preview.</p>}
       {message && (
         <div role="status" className="alert-banner ok">
           <span style={{ flex: 1 }}>{message.text}</span>
@@ -537,7 +566,7 @@ export function ReviewCenterView({
             </div>
           </div>
           {!tasks ? (
-            <Empty title="Loading" />
+            <ListSkeleton rows={6} />
           ) : tasks.length === 0 ? (
             <Empty title={filter === "pending_review" ? "Nothing to check" : "Nothing here"}>
               {filter === "pending_review" && <span>Upload a file above and it shows up here.</span>}
@@ -609,7 +638,7 @@ export function ReviewCenterView({
                   </div>
                 )}
 
-                <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                <div className="form-grid two-col">
                   <label>
                     What is this?
                     <select
@@ -653,7 +682,7 @@ export function ReviewCenterView({
 
                 <div>
                   <p className="section-label">Details</p>
-                  <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                  <div className="form-grid two-col">
                     {KEY_FIELDS[draft.kind].map((f) => (
                       <label key={f.key}>
                         {f.label}
@@ -886,6 +915,10 @@ export function ReviewCenterView({
                 )}
               </div>
             </div>
+          </div>
+        ) : !tasks ? (
+          <div className="card">
+            <TableSkeleton columns={3} rows={6} />
           </div>
         ) : (
           tasks &&

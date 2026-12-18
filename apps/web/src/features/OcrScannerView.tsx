@@ -22,7 +22,7 @@ import { apiRequest, errorText } from "../api.ts";
 import { SegmentedMeterBar } from "../components/Charts.tsx";
 import { fileToBase64, inferMimeType, UPLOAD_ACCEPT } from "../components/PdfDropSave.tsx";
 import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
-import { Badge, Empty, Sheet, dateTime, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
+import { Badge, Empty, Sheet, TableSkeleton, dateTime, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
 
 type LocationRow = { id: string; code: string; name: string };
 type DocKind =
@@ -999,7 +999,7 @@ export function OcrScannerView({
               </div>
             )}
 
-            <div className="row between" style={{ padding: "0 1.25rem", borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
+            <div className="row between" style={{ padding: "0 1.25rem", borderBottom: "1px solid var(--border)", flexWrap: "wrap", gap: "0.5rem" }}>
               <div className="tabs-underline">
                 <button type="button" className={detailTab === "lines" ? "active" : ""} onClick={() => setDetailTab("lines")}>
                   Item Details ({draft.lineItems.length})
@@ -1586,7 +1586,7 @@ export function OcrScannerView({
             if (e.dataTransfer.files?.length) void scanFiles(e.dataTransfer.files);
           }}
         >
-          <div className="row" style={{ gap: "0.85rem", flexWrap: "nowrap" }}>
+          <div className="upload-zone-info">
             <div className="upload-icon">
               <ScanText />
             </div>
@@ -1596,7 +1596,7 @@ export function OcrScannerView({
             </div>
           </div>
 
-          <div className="row">
+          <div className="upload-zone-actions">
             <button type="button" className="btn" disabled={uploading} onClick={() => cameraRef.current?.click()}>
               <Camera />
               Take photo
@@ -1758,7 +1758,7 @@ export function OcrScannerView({
         </div>
 
         {!records ? (
-          <Empty title="Loading receipts..." />
+          <TableSkeleton columns={10} rows={6} compact />
         ) : records.length === 0 ? (
           <Empty title="No receipts in this view">
             <span>Drop a PDF or receipt photo above to extract columns and post it to your books.</span>

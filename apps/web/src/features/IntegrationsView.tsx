@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bot, Mail, MessageSquarePlus, Monitor, RefreshCw, Unplug } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
-import { Badge, Empty, dateTime, type Tone } from "../components/ui.tsx";
+import { Badge, Empty, TableSkeleton, dateTime, type Tone } from "../components/ui.tsx";
 
 interface IntegrationConn {
   id: string;
@@ -99,6 +99,7 @@ export function IntegrationsView({ token }: { token: string }) {
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -115,6 +116,8 @@ export function IntegrationsView({ token }: { token: string }) {
       setError("");
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setLoading(false);
     }
   }, [token]);
 
@@ -194,7 +197,7 @@ export function IntegrationsView({ token }: { token: string }) {
         </div>
       )}
 
-      <div className="card" style={{ padding: 0 }}>
+      <div className="card flush">
         <div className="card-header">
           <div className="row" style={{ flexWrap: "nowrap" }}>
             <Monitor size={18} color="var(--primary)" />
@@ -204,7 +207,9 @@ export function IntegrationsView({ token }: { token: string }) {
             </div>
           </div>
         </div>
-        {[...posConns, ...otherConns].length === 0 ? (
+        {loading && [...posConns, ...otherConns].length === 0 ? (
+          <TableSkeleton columns={4} rows={3} />
+        ) : [...posConns, ...otherConns].length === 0 ? (
           <Empty title="No register connected">Ask the admin to add one when the register vendor gives access.</Empty>
         ) : (
           <div className="table-wrap">
@@ -242,7 +247,7 @@ export function IntegrationsView({ token }: { token: string }) {
         )}
       </div>
 
-      <div className="card" style={{ padding: 0 }}>
+      <div className="card flush">
         <div className="card-header">
           <div className="row" style={{ flexWrap: "nowrap" }}>
             <Mail size={18} color="var(--primary)" />
@@ -380,7 +385,7 @@ export function IntegrationsView({ token }: { token: string }) {
               ))}
             </select>
           </label>
-          <label style={{ gridColumn: "span 2" }}>
+          <label className="span-2">
             What you need
             <input value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Add a terminal code column" />
           </label>

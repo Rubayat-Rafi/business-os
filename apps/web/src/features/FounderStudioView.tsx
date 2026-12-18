@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { EffectiveFieldDefinition, OrgRole } from "@businessos/shared";
 import { apiRequest } from "../api.ts";
 import type { PublishedViewsResult } from "../components/MetadataRenderer.tsx";
+import { TableSkeleton } from "../components/ui.tsx";
 
 interface OrgOption {
   id: string;
@@ -95,6 +96,7 @@ export function FounderStudioView({ token }: { token: string }) {
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -170,6 +172,8 @@ export function FounderStudioView({ token }: { token: string }) {
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
     }
   }, [token, targetOrgId, moduleKey, dashTargetRole]);
 
@@ -368,9 +372,11 @@ export function FounderStudioView({ token }: { token: string }) {
           <h1 className="page-title">Customize</h1>
           <p className="page-subtitle">Fields, form sections, table columns, Today tiles, and who can see each field. Changes reach users only after you publish.</p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => void handlePublish()}>
-          Publish changes
-        </button>
+        <div className="page-actions">
+          <button type="button" className="btn btn-primary" onClick={() => void handlePublish()}>
+            Publish changes
+          </button>
+        </div>
       </div>
 
       {message && <div className="alert-banner">{message}</div>}
@@ -448,9 +454,9 @@ export function FounderStudioView({ token }: { token: string }) {
                   <option value="select">Pick from a list</option>
                 </select>
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", marginTop: "1.35rem" }}>
-                <input type="checkbox" checked={newRequired} onChange={(e) => setNewRequired(e.target.checked)} style={{ width: "auto" }} />
-                Required
+              <label className="checkbox-label" style={{ minHeight: 39 }}>
+                <input type="checkbox" checked={newRequired} onChange={(e) => setNewRequired(e.target.checked)} />
+                <span>Required</span>
               </label>
               <button type="submit" className="btn btn-primary" style={{ alignSelf: "end" }}>
                 Save as draft
@@ -460,6 +466,9 @@ export function FounderStudioView({ token }: { token: string }) {
 
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Fields and who can see them</h3>
+            {loading && fields.length === 0 ? (
+              <TableSkeleton columns={7} rows={5} />
+            ) : (
             <div className="table-wrap">
               <table>
                 <thead>
@@ -545,11 +554,11 @@ export function FounderStudioView({ token }: { token: string }) {
                                 ))}
                               </select>
                             </label>
-                            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", margin: "0.45rem 0", fontSize: "0.8rem" }}>
-                              <label><input type="checkbox" style={{ width: "auto" }} checked={permFlags.canView} onChange={(e) => setPermFlags((p) => ({ ...p, canView: e.target.checked }))} /> View</label>
-                              <label><input type="checkbox" style={{ width: "auto" }} checked={permFlags.canEdit} onChange={(e) => setPermFlags((p) => ({ ...p, canEdit: e.target.checked }))} /> Edit</label>
-                              <label><input type="checkbox" style={{ width: "auto" }} checked={permFlags.canExport} onChange={(e) => setPermFlags((p) => ({ ...p, canExport: e.target.checked }))} /> Export</label>
-                              <label><input type="checkbox" style={{ width: "auto" }} checked={permFlags.canAiAccess} onChange={(e) => setPermFlags((p) => ({ ...p, canAiAccess: e.target.checked }))} /> AI</label>
+                            <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", margin: "0.55rem 0", fontSize: "0.8rem" }}>
+                              <label className="checkbox-label"><input type="checkbox" checked={permFlags.canView} onChange={(e) => setPermFlags((p) => ({ ...p, canView: e.target.checked }))} /> View</label>
+                              <label className="checkbox-label"><input type="checkbox" checked={permFlags.canEdit} onChange={(e) => setPermFlags((p) => ({ ...p, canEdit: e.target.checked }))} /> Edit</label>
+                              <label className="checkbox-label"><input type="checkbox" checked={permFlags.canExport} onChange={(e) => setPermFlags((p) => ({ ...p, canExport: e.target.checked }))} /> Export</label>
+                              <label className="checkbox-label"><input type="checkbox" checked={permFlags.canAiAccess} onChange={(e) => setPermFlags((p) => ({ ...p, canAiAccess: e.target.checked }))} /> AI</label>
                             </div>
                             <button type="button" className="btn btn-primary btn-sm" onClick={() => void savePermissions(f)}>
                               Save access
@@ -565,10 +574,14 @@ export function FounderStudioView({ token }: { token: string }) {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
 
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Versions</h3>
+            {loading && versions.length === 0 ? (
+              <TableSkeleton columns={4} rows={3} />
+            ) : (
             <div className="table-wrap">
               <table>
                 <thead>
@@ -595,6 +608,7 @@ export function FounderStudioView({ token }: { token: string }) {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         </>
       )}
@@ -871,6 +885,9 @@ export function FounderStudioView({ token }: { token: string }) {
       {section === "requests" && (
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Requests from users</h3>
+          {loading && requests.length === 0 ? (
+            <TableSkeleton columns={5} rows={4} />
+          ) : (
           <div className="table-wrap">
             <table>
               <thead>
@@ -916,6 +933,7 @@ export function FounderStudioView({ token }: { token: string }) {
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
     </div>

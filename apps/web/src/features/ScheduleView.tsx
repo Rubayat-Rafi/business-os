@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, X } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
-import { Empty, Sheet, shortDate } from "../components/ui.tsx";
+import { Empty, Sheet, TableSkeleton, shortDate } from "../components/ui.tsx";
 
 interface Shift {
   id: string;
@@ -50,6 +50,7 @@ export function ScheduleView({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -57,6 +58,8 @@ export function ScheduleView({
       setError("");
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setLoading(false);
     }
   }, [token]);
 
@@ -86,7 +89,7 @@ export function ScheduleView({
     .sort((a, b) => (showPast ? b.scheduledStartUtc.localeCompare(a.scheduledStartUtc) : a.scheduledStartUtc.localeCompare(b.scheduledStartUtc)));
 
   return (
-    <section className="card" style={{ padding: 0 }}>
+    <section className="card flush">
       <div className="card-header">
         <div>
           <h3 className="card-title">{canManage ? "Shifts" : "My shifts"}</h3>
@@ -121,7 +124,9 @@ export function ScheduleView({
         </div>
       )}
 
-      {visible.length === 0 ? (
+      {loading && shifts.length === 0 ? (
+        <TableSkeleton columns={canManage ? 6 : 4} rows={5} />
+      ) : visible.length === 0 ? (
         <Empty title={showPast ? "No shifts" : "No shifts coming up"}>{canManage ? "Add one with the button above." : "Your manager adds them here."}</Empty>
       ) : (
         <div className="table-wrap">

@@ -36,15 +36,17 @@ RUN python3 -m venv /opt/ocr-venv && \
     /opt/ocr-venv/bin/pip install --no-cache-dir --upgrade pip && \
     /opt/ocr-venv/bin/pip install --no-cache-dir -r requirements-ocr-fast.txt
 
-COPY pnpm-workspace.yaml package.json ./
+COPY pnpm-workspace.yaml package.json tsconfig.base.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY --from=build /app/apps/api/package.json ./apps/api/package.json
 COPY --from=build /app/apps/api/node_modules ./apps/api/node_modules
+COPY --from=build /app/apps/api/src/common/crypto.ts ./apps/api/src/common/crypto.ts
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 COPY scripts/ocr_invoices.py ./scripts/ocr_invoices.py
+COPY scripts/bootstrap.ts ./scripts/bootstrap.ts
 
 RUN groupadd -r businessos && useradd -r -g businessos businessos && \
     mkdir -p /app/.data/private-storage && chown -R businessos:businessos /app/.data /opt/ocr-venv

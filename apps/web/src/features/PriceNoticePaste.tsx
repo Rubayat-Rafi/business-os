@@ -14,5 +14,5 @@ export function PriceNoticePaste({ onRead }: { onRead: (date: string, entries: A
     }
     onRead(date,entries);setMessage(entries.length ? "Prices filled below. Confirm supplier, store, effective dates, tax and freight before saving." : "No prices found. Enter them below.");
   }
-  return <details><summary>Paste a supplier price notification</summary><label>Notification text<textarea rows={7} value={text} onChange={e=>setText(e.target.value)} /></label><button className="btn" type="button" onClick={read}>Fill price form</button><p role="status">{message}</p></details>;
+  return <details className="inline-edit-box" style={{ marginTop: 0 }}><summary>Paste a supplier price notification</summary><div className="stack" style={{ gap: "0.65rem", marginTop: "0.65rem" }}><label>Notification text<textarea rows={7} value={text} onChange={e=>setText(e.target.value)} /></label><div className="row"><button className="btn btn-sm" type="button" onClick={read}>Fill price form</button>{message && <span className="small muted" role="status">{message}</span>}</div></div></details>;
 }

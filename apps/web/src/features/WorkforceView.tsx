@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Coffee, Download, LogIn, LogOut, Pencil, Play, Plus, Wrench } from "lucide-react";
 import { ApiError, apiRequest, errorText } from "../api.ts";
 import { InlineConfigRequestWidget } from "../components/MetadataRenderer.tsx";
-import { Badge, Empty, Sheet, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
+import { Badge, Empty, Sheet, TableSkeleton, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
 import { enqueueOfflineAttendancePunch } from "../platform/device.ts";
 import { ScheduleView } from "./ScheduleView.tsx";
 
@@ -104,6 +104,7 @@ export function WorkforceView({
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const isEmployee = activeRole === "employee";
   const canManage = !isEmployee && activeRole !== "reviewer_accountant";
@@ -122,6 +123,8 @@ export function WorkforceView({
       setError("");
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setLoading(false);
     }
   }, [token]);
 
@@ -313,7 +316,9 @@ export function WorkforceView({
     );
 
   const hoursTable = (rows: TimesheetRow[], showName: boolean) =>
-    rows.length === 0 ? (
+    loading && rows.length === 0 ? (
+      <TableSkeleton columns={(showName ? 6 : 5) + (canManage ? 1 : 0)} rows={5} />
+    ) : rows.length === 0 ? (
       <Empty title="No timesheets yet">{canManage ? "Pick a person and dates above, then make a timesheet." : "Your manager makes them for each pay period."}</Empty>
     ) : (
       <div className="table-wrap">
@@ -581,8 +586,10 @@ export function WorkforceView({
       )}
 
       {tab === "staff" && (
-        <div className="card" style={{ padding: 0 }}>
-          {employees.length === 0 ? (
+        <div className="card flush">
+          {loading && employees.length === 0 ? (
+            <TableSkeleton columns={canManage ? 6 : 5} rows={5} />
+          ) : employees.length === 0 ? (
             <Empty title="No staff yet">Add the first person with the button at the top.</Empty>
           ) : (
             <div className="table-wrap">

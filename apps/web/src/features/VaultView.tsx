@@ -5,7 +5,7 @@ import { SegmentedMeterBar } from "../components/Charts.tsx";
 import { InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
 import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
-import { Badge, Empty, Sheet, daysAgo, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
+import { Badge, Empty, Sheet, TableSkeleton, daysAgo, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
 
 interface DocRow {
   id: string;
@@ -145,6 +145,7 @@ export function VaultView({
   const [showNewOb, setShowNewOb] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const { tableColumns } = useModuleMetadata(token, "document", selectedLocationId || undefined);
 
@@ -163,6 +164,8 @@ export function VaultView({
       setError("");
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setLoading(false);
     }
   }, [token, selectedLocationId]);
 
@@ -305,7 +308,7 @@ export function VaultView({
         />
       </section>
 
-      <div className="row between" style={{ marginBottom: "0.25rem" }}>
+      <div className="toolbar-row">
         <div className="segmented">
           <button type="button" className={tab === "due" ? "active" : ""} onClick={() => setTab("due")}>
             Due dates ({openCount})
@@ -315,7 +318,7 @@ export function VaultView({
           </button>
         </div>
         <input
-          style={{ width: 280, marginBottom: "1rem" }}
+          className="search-input"
           placeholder={tab === "due" ? "Search bills and renewals" : "Search files"}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -335,15 +338,17 @@ export function VaultView({
       )}
 
       {tab === "due" && (
-        <div className="card" style={{ padding: 0 }}>
-          <div className="row between" style={{ padding: "0.85rem 1rem" }}>
+        <div className="card flush">
+          <div className="card-header">
             <span className="small muted">Click a row to change the date, mark it paid, or renew it.</span>
             <label className="row small" style={{ fontWeight: 500 }}>
               <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} style={{ width: "auto" }} />
               Show paid and renewed
             </label>
           </div>
-          {dueRows.length === 0 ? (
+          {loading && obligations.length === 0 ? (
+            <TableSkeleton columns={6} rows={6} />
+          ) : dueRows.length === 0 ? (
             <Empty title={obligations.length === 0 ? "No due dates yet" : "Nothing open"}>
               {obligations.length === 0
                 ? "Upload a license or a bill under Files, then add its due date here."
@@ -431,8 +436,10 @@ export function VaultView({
             onCompleted={(res) => done(res.summaryMessage)}
           />
 
-          <div className="card" style={{ padding: 0 }}>
-            {folderDocs.length === 0 ? (
+          <div className="card flush">
+            {loading && docs.length === 0 ? (
+              <TableSkeleton columns={5 + tableColumns.length} rows={5} />
+            ) : folderDocs.length === 0 ? (
               <Empty title="No files here yet">Upload one above.</Empty>
             ) : (
               <div className="table-wrap">
@@ -468,7 +475,7 @@ export function VaultView({
                           {tableColumns.map((col) => (
                             <td key={col}>{d.customFields?.[col] == null ? "" : String(d.customFields[col])}</td>
                           ))}
-                          <td>
+                          <td className="table-actions">
                             <div className="row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
                               <button type="button" className="btn btn-sm" onClick={() => setPreviewDocId(d.id)}>
                                 <Eye />

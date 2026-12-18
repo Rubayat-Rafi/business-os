@@ -15,7 +15,7 @@ import {
 import { apiRequest, errorText } from "../api.ts";
 import { DonutBreakdownChart, GroupedBarChart, SegmentedMeterBar, type StoreBarDatum } from "../components/Charts.tsx";
 import type { PublishedViewsResult } from "../components/MetadataRenderer.tsx";
-import { Badge, Empty, money, shortDate } from "../components/ui.tsx";
+import { Badge, Empty, TableSkeleton, money, shortDate } from "../components/ui.tsx";
 
 interface OverviewResponse {
   calculatedAtUtc: string;
@@ -126,7 +126,39 @@ export function DashboardView({
       </div>
     );
   }
-  if (!data) return <Empty title="Loading Business Overview..." />;
+  if (!data) {
+    return (
+      <div className="stack">
+        <div className="qb-quick-strip" aria-hidden="true">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="qb-quick-tile">
+              <span className="skeleton" style={{ width: 40, height: 40, borderRadius: 11, flexShrink: 0 }} />
+              <div style={{ flex: 1, display: "grid", gap: "0.35rem" }}>
+                <span className="skeleton" style={{ width: "68%", height: 13 }} />
+                <span className="skeleton" style={{ width: "48%", height: 10 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="qb-overview-grid" aria-hidden="true">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="qb-widget">
+              <span className="skeleton" style={{ width: "45%", height: 11 }} />
+              <span className="skeleton" style={{ width: "55%", height: 30 }} />
+              <span className="skeleton" style={{ width: "100%", height: 14, borderRadius: 999 }} />
+              <span className="skeleton" style={{ width: "70%", height: 11 }} />
+            </div>
+          ))}
+        </div>
+        <div className="card flush">
+          <div className="card-header">
+            <span className="skeleton" style={{ width: 180, height: 16 }} />
+          </div>
+          <TableSkeleton columns={4} rows={5} />
+        </div>
+      </div>
+    );
+  }
 
   const k = data.kpis;
   const urgent = data.requiresAttention.filter((i) => i.severity === "high").length;

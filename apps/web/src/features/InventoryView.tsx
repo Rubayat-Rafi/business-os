@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiRequest, errorText } from "../api.ts";
 import { InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
-import { Badge, Empty, dateTime, storeLabel } from "../components/ui.tsx";
+import { Badge, Empty, TableSkeleton, dateTime, storeLabel } from "../components/ui.tsx";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
 import { ReceivingView } from "./ReceivingView.tsx";
 
@@ -135,6 +135,7 @@ export function InventoryView({
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const { tableColumns } = useModuleMetadata(
     token,
@@ -160,6 +161,8 @@ export function InventoryView({
       setError("");
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setLoading(false);
     }
   }, [token, selectedLocationId, productId, locations, transferDestId]);
 
@@ -339,9 +342,11 @@ export function InventoryView({
                 void load();
               }}
             />
-            <button type="button" className="btn btn-sm" onClick={() => setShowManual((v) => !v)}>
-              {showManual ? "Close" : "Enter a delivery by hand"}
-            </button>
+            <div style={{ marginTop: "0.25rem" }}>
+              <button type="button" className="btn btn-sm" onClick={() => setShowManual((v) => !v)}>
+                {showManual ? "Close" : "Enter a delivery by hand"}
+              </button>
+            </div>
             {showManual && (
               <form onSubmit={handleReceiveDraft} className="inline-edit-box">
                 <div className="form-grid">
@@ -361,8 +366,15 @@ export function InventoryView({
             )}
           </div>
 
-          <div className="card">
-            <h3 className="card-title">Stock on hand ({balances.length})</h3>
+          <div className="card flush">
+            <div className="card-header">
+              <h3 className="card-title">Stock on hand ({balances.length})</h3>
+            </div>
+            {loading && balances.length === 0 ? (
+              <TableSkeleton columns={8 + tableColumns.length} rows={6} />
+            ) : balances.length === 0 ? (
+              <Empty title="No stock balances yet" />
+            ) : (
             <div className="table-wrap">
               <table>
                 <thead>
@@ -406,7 +418,7 @@ export function InventoryView({
                         <td className="small">{stockDate(b.lastCountedUtc) || <span className="muted">None</span>}</td>
                         <td>{b.shouldReorder ? <span className="badge warn">Reorder {Number(b.suggestedOrderEaches).toLocaleString()}</span> : <span className="badge ok">In stock</span>}</td>
                         {tableColumns.map((col) => <td key={col}>{String(prod?.customFields?.[col] ?? "")}</td>)}
-                        <td>
+                        <td className="table-actions">
                           <button
                             type="button"
                             className="btn btn-sm"
@@ -425,6 +437,7 @@ export function InventoryView({
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         </>
       )}
@@ -521,11 +534,13 @@ export function InventoryView({
             </div>
           </div>
 
-          <div className="card" style={{ padding: 0 }}>
+          <div className="card flush">
             <div className="card-header">
               <h3 className="card-title">Stock history</h3>
             </div>
-            {movements.length === 0 ? (
+            {loading && movements.length === 0 ? (
+              <TableSkeleton columns={6} rows={5} />
+            ) : movements.length === 0 ? (
               <Empty title="No changes yet" />
             ) : (
               <div className="table-wrap">
@@ -601,11 +616,13 @@ export function InventoryView({
             )}
           </div>
 
-          <div className="card" style={{ padding: 0 }}>
+          <div className="card flush">
             <div className="card-header">
               <h3 className="card-title">Past imports</h3>
             </div>
-            {imports.length === 0 ? (
+            {loading && imports.length === 0 ? (
+              <TableSkeleton columns={6} rows={4} />
+            ) : imports.length === 0 ? (
               <Empty title="No imports yet" />
             ) : (
               <div className="table-wrap">

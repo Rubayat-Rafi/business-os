@@ -456,10 +456,10 @@ export function App() {
         <div className="sidebar-footer">
           <div className="avatar-circle">{getInitials(me.user.displayName)}</div>
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: "0.82rem", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div className="sidebar-user-name">
               {me.user.displayName}
             </div>
-            <div style={{ fontSize: "0.72rem", color: "#8c97a6", textTransform: "capitalize" }}>{roleLabel}</div>
+            <div className="sidebar-user-role">{roleLabel}</div>
           </div>
           <button
             type="button"

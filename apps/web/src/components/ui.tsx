@@ -113,6 +113,68 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   );
 }
 
+const SKELETON_WIDTHS = ["72%", "54%", "86%", "44%", "64%", "50%", "78%", "38%", "60%", "48%"];
+
+export function TableSkeleton({
+  columns = 5,
+  rows = 6,
+  compact = false,
+}: {
+  columns?: number;
+  rows?: number;
+  compact?: boolean;
+}) {
+  return (
+    <div className="table-wrap" role="status" aria-busy="true" aria-label="Loading table">
+      <table className={compact ? "ocr-table-compact" : undefined}>
+        <thead>
+          <tr>
+            {Array.from({ length: columns }).map((_, cIdx) => (
+              <th key={cIdx}>
+                <span className="skeleton skeleton-head" style={{ width: cIdx === 0 ? "58%" : "68%" }} />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: rows }).map((_, rIdx) => (
+            <tr key={rIdx}>
+              {Array.from({ length: columns }).map((_, cIdx) => {
+                const width = SKELETON_WIDTHS[(rIdx * 3 + cIdx) % SKELETON_WIDTHS.length];
+                const isBadgeCol = columns >= 4 && cIdx === columns - 2;
+                return (
+                  <td key={cIdx}>
+                    <span
+                      className={`skeleton${isBadgeCol ? " skeleton-pill" : ""}`}
+                      style={{
+                        width: isBadgeCol ? "74px" : width,
+                        height: cIdx === 0 ? "13px" : undefined,
+                      }}
+                    />
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function ListSkeleton({ rows = 6 }: { rows?: number }) {
+  return (
+    <div className="skeleton-list" role="status" aria-busy="true" aria-label="Loading list">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="skeleton-list-item">
+          <span className="skeleton" style={{ width: SKELETON_WIDTHS[i % SKELETON_WIDTHS.length], height: "13px" }} />
+          <span className="skeleton" style={{ width: "42%", height: "10px", opacity: 0.7 }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function storeLabel(loc: { code: string; name: string }): string {
   return `${loc.code} \u00b7 ${loc.name}`;
 }

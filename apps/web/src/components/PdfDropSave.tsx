@@ -76,8 +76,10 @@ export function OpenAIUploadOption({ token, checked, onChange, busy }: {
   }, [token]);
   return (
     <label>
-      <span><input type="checkbox" checked={checked} disabled={!configured || busy}
-        onChange={e => onChange(e.target.checked)} /> Read with OpenAI</span>
+      <span className="row" style={{ gap: "0.45rem", flexWrap: "nowrap" }}>
+        <input type="checkbox" checked={checked} disabled={!configured || busy} onChange={e => onChange(e.target.checked)} />
+        <span>Read with OpenAI</span>
+      </span>
       <span className="hint">{configured === null ? "Checking availability…" : !configured
         ? "Local reading only. Configure OPENAI_API_KEY on the server to enable OpenAI."
         : "Sends selected PDFs and supported photos to OpenAI. API charges apply. Review each draft in Inbox."}</span>
@@ -163,8 +165,8 @@ export function PdfDropSave({
   }
 
   return (
-    <div>
-      <div className="form-grid">
+    <div className="pdf-drop-wrap">
+      <div className="form-grid top">
         <label>New document starts on pages<input value={starts} onChange={e=>setStarts(e.target.value)} placeholder="Optional, e.g. 1, 4, 7" /><span className="hint">Leave blank to suggest invoice boundaries automatically. Continuations stay together.</span></label>
         <OpenAIUploadOption token={token} checked={useOpenAI} onChange={setUseOpenAI} busy={Boolean(busy)} />
       </div>
@@ -181,16 +183,16 @@ export function PdfDropSave({
           if (e.dataTransfer.files?.length) void processFiles(e.dataTransfer.files);
         }}
       >
-        <div className="row" style={{ gap: "0.85rem", flexWrap: "nowrap" }}>
+        <div className="upload-zone-info">
           <div className="upload-icon">
             <Upload />
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div className="upload-title">{title}</div>
             <div className="upload-sub">{subtitle}</div>
           </div>
         </div>
-        <div className="row">
+        <div className="upload-zone-actions">
           <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => cameraRef.current?.click()}>
             <Camera />
             Take a photo

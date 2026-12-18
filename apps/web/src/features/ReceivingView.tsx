@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { PackageCheck } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
-import { Empty, count, shortDate } from "../components/ui.tsx";
+import { Empty, TableSkeleton, count, shortDate } from "../components/ui.tsx";
 
 interface Receipt {
   id: string;
@@ -26,6 +26,7 @@ export function ReceivingView({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -33,6 +34,8 @@ export function ReceivingView({
       setError("");
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setLoading(false);
     }
   }, [token]);
 
@@ -59,7 +62,7 @@ export function ReceivingView({
   const visible = receipts.filter((r) => r.status === "draft" && (!selectedLocationId || r.locationId === selectedLocationId));
 
   return (
-    <section className="card" style={{ padding: 0 }}>
+    <section className="card flush">
       <div className="card-header">
         <div>
           <h3 className="card-title">Waiting to be received</h3>
@@ -80,7 +83,9 @@ export function ReceivingView({
           )}
         </div>
       )}
-      {visible.length === 0 ? (
+      {loading && receipts.length === 0 ? (
+        <TableSkeleton columns={2} rows={4} />
+      ) : visible.length === 0 ? (
         <Empty title="Nothing waiting">Deliveries saved from Inbox show up here.</Empty>
       ) : (
         <div className="stack" style={{ padding: "1rem 1.25rem" }}>

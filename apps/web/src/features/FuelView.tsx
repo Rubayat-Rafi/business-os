@@ -10,6 +10,7 @@ import {
   Badge,
   Empty,
   Sheet,
+  TableSkeleton,
   daysAgo,
   gallons,
   money,
@@ -332,7 +333,7 @@ export function FuelView({
         </button>
       </div>
 
-      {tab === "differences" ? <FuelDifferences loads={board?.loads ?? []} token={token} onChanged={() => void load()} /> : tab === "prices" ? (
+      {tab === "differences" ? <FuelDifferences loads={board?.loads ?? []} loading={!board} token={token} onChanged={() => void load()} /> : tab === "prices" ? (
         <DayPricesPanel
           token={token}
           locations={locations}
@@ -442,7 +443,7 @@ export function FuelView({
             </div>
 
             {!board ? (
-              <Empty title="Loading fuel records" />
+              <TableSkeleton columns={8} rows={6} />
             ) : rows.length === 0 ? (
               <Empty title={board.loads.length === 0 ? "No deliveries in these dates" : "Nothing in this list"}>
                 {board.loads.length === 0 && <span>Log a delivery when the truck comes, or add an invoice.</span>}
@@ -1046,7 +1047,7 @@ export function DeliveryForm({
       </div>
 
       <div className="upload-zone" style={{ margin: 0 }}>
-        <div className="row" style={{ gap: "0.85rem", flexWrap: "nowrap" }}>
+        <div className="upload-zone-info">
           <div className="upload-icon">
             <Camera />
           </div>
@@ -1055,7 +1056,7 @@ export function DeliveryForm({
             <div className="upload-sub">Optional. Values read from it fill the empty boxes below. A PDF works too.</div>
           </div>
         </div>
-        <div className="row">
+        <div className="upload-zone-actions">
           <button type="button" className="btn" disabled={reading} onClick={() => cameraRef.current?.click()}>
             <Camera />
             Take a photo
@@ -1687,7 +1688,7 @@ function DayPricesPanel({
           </div>
         )}
         {!prices ? (
-          <Empty title="Loading prices" />
+          <TableSkeleton columns={6} rows={5} />
         ) : prices.length === 0 ? (
           <Empty title="No day prices saved">
             <span>Enter the price of the day for each grade, with the place you read it.</span>

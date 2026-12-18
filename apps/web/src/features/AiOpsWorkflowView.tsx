@@ -104,56 +104,65 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
-      <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div>
-            <h1 className="page-title" style={{ margin: 0 }}>Rules and AI</h1>
-            <p style={{ margin: "0.25rem 0 0", color: "var(--muted)", fontSize: "0.85rem" }}>
-              How the document reader is doing, and the automatic rules that create tasks and reminders. Only admins see this page.
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button type="button" className="btn btn-sm" onClick={() => refresh()}>
-              Refresh
-            </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => runEvaluations()}>
-              Test the reader
-            </button>
-          </div>
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Rules and AI</h1>
+          <p className="page-subtitle">
+            How the document reader is doing, and the automatic rules that create tasks and reminders. Only admins see this page.
+          </p>
         </div>
-        {error && <div className="alert-banner error">{error}</div>}
-        {notice && <div className="alert-banner">{notice}</div>}
-        {evalSummary && <div className="alert-banner">{evalSummary}</div>}
+        <div className="page-actions">
+          <button type="button" className="btn btn-sm" onClick={() => refresh()}>
+            Refresh
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => runEvaluations()}>
+            Test the reader
+          </button>
+        </div>
       </div>
 
+      {error && <div className="alert-banner error">{error}</div>}
+      {notice && <div className="alert-banner ok">{notice}</div>}
+      {evalSummary && <div className="alert-banner">{evalSummary}</div>}
+
       {metrics && (
-        <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.75rem" }}>
-          <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>AI reader</div>
-            <strong>{metrics.provider.isMock ? "Off, local reading only" : `On, ${metrics.provider.activeName}`}</strong>
+        <div className="kpi-grid">
+          <div className="kpi-card">
+            <div className="kpi-label">AI reader</div>
+            <div className="kpi-value" style={{ fontSize: "1.35rem" }}>
+              {metrics.provider.isMock ? "Local only" : metrics.provider.activeName}
+            </div>
+            <div className="kpi-meta">{metrics.provider.isMock ? "Off, local reading only" : "Active AI model"}</div>
           </div>
-          <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Waiting in Inbox</div>
-            <strong>{metrics.pendingReviewCount}</strong>
-            {metrics.pendingReviewCount > 0 && <span className="small muted"> oldest {Math.round(metrics.oldestPendingReviewAgeSec / 3600)} h</span>}
+          <div className={`kpi-card ${metrics.pendingReviewCount > 0 ? "warn" : ""}`}>
+            <div className="kpi-label">Waiting in Inbox</div>
+            <div className="kpi-value">{metrics.pendingReviewCount}</div>
+            <div className="kpi-meta">
+              {metrics.pendingReviewCount > 0 ? `Oldest ${Math.round(metrics.oldestPendingReviewAgeSec / 3600)} h` : "Queue is clear"}
+            </div>
           </div>
-          <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>Values fixed by a person</div>
-            <strong>{metrics.reviewCorrectionCount}</strong>
+          <div className="kpi-card">
+            <div className="kpi-label">Values fixed by a person</div>
+            <div className="kpi-value">{metrics.reviewCorrectionCount}</div>
+            <div className="kpi-meta">Review edits saved</div>
           </div>
-          <div>
-            <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>AI calls</div>
-            <strong>{metrics.modelUsageSummary.totalCalls}</strong>
-            {metrics.modelUsageSummary.totalCalls > 0 && <span className="small muted"> about {(metrics.modelUsageSummary.avgLatencyMs / 1000).toFixed(1)} s each</span>}
+          <div className="kpi-card">
+            <div className="kpi-label">AI calls</div>
+            <div className="kpi-value">{metrics.modelUsageSummary.totalCalls}</div>
+            <div className="kpi-meta">
+              {metrics.modelUsageSummary.totalCalls > 0
+                ? `About ${(metrics.modelUsageSummary.avgLatencyMs / 1000).toFixed(1)} s each`
+                : "No AI calls recorded"}
+            </div>
           </div>
         </div>
       )}
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>Add a rule</h3>
-        <p className="card-sub" style={{ marginBottom: "0.75rem" }}>When something happens, BusinessOS does one fixed thing. Rules never move money.</p>
-        <form onSubmit={createWorkflow} style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "end" }}>
+        <h3 className="card-title" style={{ marginBottom: "0.2rem" }}>Add a rule</h3>
+        <p className="card-sub" style={{ marginBottom: "1rem" }}>When something happens, BusinessOS does one fixed thing. Rules never move money.</p>
+        <form onSubmit={createWorkflow} className="form-grid">
           <label>
             Name
             <input value={wfName} onChange={(e) => setWfName(e.target.value)} required />
@@ -175,17 +184,23 @@ export function AiOpsWorkflowView({ token }: { token: string }) {
               <option value="schedule_reminder">Set a reminder</option>
             </select>
           </label>
-          <button type="submit" className="btn btn-primary btn-sm">
-            Save rule
-          </button>
+          <div style={{ alignSelf: "end" }}>
+            <button type="submit" className="btn btn-primary">
+              Save rule
+            </button>
+          </div>
         </form>
 
-        {workflows && (
-          <div style={{ marginTop: "0.75rem", display: "grid", gap: "0.35rem" }}>
+        {workflows && workflows.definitions.length > 0 && (
+          <div className="stack" style={{ marginTop: "1.1rem", gap: "0.55rem", paddingTop: "1rem", borderTop: "1px solid var(--border)" }}>
             {workflows.definitions.map((wf) => (
-              <div key={wf.id} style={{ fontSize: "0.85rem" }}>
-                <strong>{wf.name}</strong> <span className="muted">when {TRIGGER_LABEL[wf.triggerType] ?? wf.triggerType}</span>{" "}
-                <span className={`badge ${wf.status === "published" || wf.status === "active" ? "ok" : ""}`}>{wf.status === "published" || wf.status === "active" ? "On" : wf.status}</span>
+              <div key={wf.id} className="row between" style={{ fontSize: "0.86rem" }}>
+                <div>
+                  <strong>{wf.name}</strong> <span className="muted">when {TRIGGER_LABEL[wf.triggerType] ?? wf.triggerType}</span>
+                </div>
+                <span className={`badge ${wf.status === "published" || wf.status === "active" ? "ok" : ""}`}>
+                  {wf.status === "published" || wf.status === "active" ? "On" : wf.status}
+                </span>
               </div>
             ))}
           </div>
