@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Inject,
@@ -111,7 +112,12 @@ export class OrganizationsController {
     const orgId = principal.organizationId!;
     const rows = await this.prisma.membership.findMany({
       where: { organizationId: orgId, status: "active" },
-      include: { user: { select: { id: true, email: true, displayName: true } } },
+      include: {
+        user: { select: { id: true, email: true, displayName: true } },
+        locationMemberships: {
+          include: { location: { select: { id: true, code: true, name: true } } },
+        },
+      },
       orderBy: { createdAt: "asc" },
     });
     return rows.map((r) => ({
@@ -119,6 +125,8 @@ export class OrganizationsController {
       role: r.role,
       email: r.user.email,
       displayName: r.user.displayName,
+      locationIds: r.locationMemberships.map((lm) => lm.locationId),
+      locations: r.locationMemberships.map((lm) => lm.location),
     }));
   }
 
@@ -169,11 +177,12 @@ export class OrganizationsController {
       },
     });
 
+    await this.prisma.locationMembership.deleteMany({
+      where: { membershipId: membership.id },
+    });
     for (const locId of parsed.data.locationIds) {
-      await this.prisma.locationMembership.upsert({
-        where: { membershipId_locationId: { membershipId: membership.id, locationId: locId } },
-        update: {},
-        create: { organizationId: orgId, membershipId: membership.id, locationId: locId },
+      await this.prisma.locationMembership.create({
+        data: { organizationId: orgId, membershipId: membership.id, locationId: locId },
       });
     }
 
@@ -194,6 +203,51 @@ export class OrganizationsController {
       role: membership.role,
       locationIds: parsed.data.locationIds,
     };
+  }
+
+  @RequireTenantScope()
+  @RequirePermissions(PERMISSIONS.ORG_MANAGE_USERS)
+  @Delete("organizations/members/:userId")
+  async removeMember(
+    @CurrentPrincipal() principal: AuthenticatedPrincipal,
+    @Param("userId") userId: string,
+  ) {
+    if (!z.string().uuid().safeParse(userId).success) {
+      throw new BadRequestException("Invalid userId");
+    }
+    const orgId = principal.organizationId!;
+    const membership = await this.prisma.membership.findUnique({
+      where: { organizationId_userId: { organizationId: orgId, userId } },
+    });
+    if (!membership) {
+      throw new NotFoundException({ code: ERROR_CODES.RESOURCE_NOT_FOUND, message: "Team member not found" });
+    }
+    if (membership.role === "org_owner") {
+      throw new ForbiddenException({
+        code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION,
+        message: "Organization owner cannot be deleted.",
+      });
+    }
+    if (membership.userId === principal.userId) {
+      throw new ForbiddenException({
+        code: ERROR_CODES.FORBIDDEN_ROLE_PERMISSION,
+        message: "You cannot delete your own access.",
+      });
+    }
+
+    await this.prisma.membership.delete({ where: { id: membership.id } });
+
+    await this.audit.record({
+      organizationId: orgId,
+      actorUserId: principal.userId,
+      action: "membership.removed",
+      targetType: "membership",
+      targetId: membership.id,
+      correlationId: principal.correlationId,
+      metadata: { targetUserId: userId, role: membership.role },
+    });
+
+    return { deleted: true, userId };
   }
 
   @RequireTenantScope()

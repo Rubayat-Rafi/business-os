@@ -3040,6 +3040,134 @@ details > *:not(summary) {
   color: var(--faint);
 }
 
+/* ==================== BARCODE SCANNER ==================== */
+
+@keyframes scannerSweep {
+  0%,
+  100% {
+    top: 12%;
+  }
+  50% {
+    top: 86%;
+  }
+}
+
+.scanner-viewport {
+  position: relative;
+  width: 100%;
+  max-width: 560px;
+  aspect-ratio: 16 / 10;
+  margin: 0 auto;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: #0b1120;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.scanner-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.scanner-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(11, 17, 32, 0.22);
+  pointer-events: none;
+}
+
+.scanner-reticle {
+  position: relative;
+  width: min(78%, 340px);
+  height: min(56%, 170px);
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgba(11, 17, 32, 0.34);
+  overflow: hidden;
+}
+
+.scanner-line {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--primary-bright);
+  box-shadow: 0 0 12px var(--primary-bright);
+  animation: scannerSweep 2.1s ease-in-out infinite;
+}
+
+.scanner-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.85rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.scanner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.26rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.77rem;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.scanner-chip.found {
+  border-color: var(--ok-ring);
+  background: var(--ok-bg);
+  color: var(--text);
+}
+
+.scanner-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.scanner-product-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1.25rem;
+  margin-top: 0.45rem;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.scanner-external-preview {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.9rem 1.05rem;
+  border: 1px solid var(--info-ring);
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+}
+
+.scanner-external-preview img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  padding: 0.2rem;
+  flex-shrink: 0;
+}
+
 /* ==================== MOBILE NAV & RESPONSIVE ==================== */
 
 .mobile-nav {

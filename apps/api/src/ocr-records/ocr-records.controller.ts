@@ -39,6 +39,7 @@ import type { AuthenticatedPrincipal } from "../common/auth.types.js";
 import { CurrentPrincipal, RequirePermissions, RequireTenantScope } from "../common/decorators.js";
 import { dateOnlyToInstant, FuelFlowService } from "../fuel/fuel-flow.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
+import { buildBarcodeCandidates, normalizeUpc } from "../inventory/upc-lookup.js";
 import { LocalPrivateStorageService } from "../storage/local-storage.service.js";
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -82,13 +83,16 @@ function parseDecimalStr(raw: string | null | undefined): string | null {
 
 const lineItemSchema = z.object({
   code: z.string().max(120).default(""),
+  upc: z.string().max(60).optional().default(""),
   description: z.string().max(500).default(""),
   quantity: z.string().max(40).default(""),
   unit: z.string().max(40).default(""),
   size: z.string().max(40).default(""),
+  casePackSize: z.string().max(32).optional().default(""),
   unitPrice: z.string().max(40).default(""),
   discount: z.string().max(40).default(""),
   amount: z.string().max(40).default(""),
+  bottleCost: z.string().max(40).optional().default(""),
   fuelGrade: z.string().max(60).default(""),
   page: z.number().int().positive().default(1),
   evidence: z.string().max(800).default(""),
@@ -227,21 +231,48 @@ export class OcrRecordsController {
     @Query("locationId") locationId?: string,
     @Query("status") status?: string,
     @Query("search") search?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
   ) {
-    const where: Prisma.OcrRecordWhereInput = {
-      ...this.scopeWhere(principal, locationId || undefined),
-      ...(status ? { status } : {}),
-      ...(search?.trim()
-        ? {
-            OR: [
-              { fileName: { contains: search.trim(), mode: "insensitive" } },
-              { vendor: { contains: search.trim(), mode: "insensitive" } },
-              { referenceNumber: { contains: search.trim(), mode: "insensitive" } },
-              { rawText: { contains: search.trim(), mode: "insensitive" } },
-            ],
-          }
-        : {}),
-    };
+    const trimmedSearch = search?.trim();
+    const validFrom = from && /^\d{4}-\d{2}-\d{2}$/.test(from.trim()) ? from.trim() : null;
+    const validTo = to && /^\d{4}-\d{2}-\d{2}$/.test(to.trim()) ? to.trim() : null;
+    const fromDate = validFrom ? new Date(`${validFrom}T00:00:00.000Z`) : null;
+    const toDate = validTo ? new Date(`${validTo}T23:59:59.999Z`) : null;
+
+    const andConditions: Prisma.OcrRecordWhereInput[] = [this.scopeWhere(principal, locationId || undefined)];
+    if (status) andConditions.push({ status });
+    if (trimmedSearch) {
+      andConditions.push({
+        OR: [
+          { fileName: { contains: trimmedSearch, mode: "insensitive" } },
+          { vendor: { contains: trimmedSearch, mode: "insensitive" } },
+          { referenceNumber: { contains: trimmedSearch, mode: "insensitive" } },
+          { rawText: { contains: trimmedSearch, mode: "insensitive" } },
+        ],
+      });
+    }
+    if (validFrom || validTo) {
+      andConditions.push({
+        OR: [
+          {
+            documentDate: {
+              ...(validFrom ? { gte: validFrom } : {}),
+              ...(validTo ? { lte: validTo } : {}),
+            },
+          },
+          {
+            documentDate: null,
+            createdAt: {
+              ...(fromDate && !Number.isNaN(fromDate.getTime()) ? { gte: fromDate } : {}),
+              ...(toDate && !Number.isNaN(toDate.getTime()) ? { lte: toDate } : {}),
+            },
+          },
+        ],
+      });
+    }
+
+    const where: Prisma.OcrRecordWhereInput = { AND: andConditions };
 
     return this.prisma.ocrRecord.findMany({
       where,
@@ -989,32 +1020,105 @@ export class OcrRecordsController {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (destination === "inventory_receipt") {
-        const candidateLines = lineItems.filter((l) => (l.code.trim() || (autoCreateProducts && l.description.trim())) && l.quantity.trim());
+        const candidateLines = lineItems.filter(
+          (l) => (l.code.trim() || (l.upc ?? "").trim() || (autoCreateProducts && l.description.trim())) && l.quantity.trim(),
+        );
         if (candidateLines.length === 0) {
           throw new BadRequestException(
             'Add a Qty (and SKU/UPC or Description) on at least one row, or save to "OCR Records" or "Bills & Renewals".',
           );
         }
-        const prepared: Array<{ productId: string; quantity: string; converted: string }> = [];
+        const prepared: Array<{ productId: string; quantity: string; converted: string; unitCost: string | null }> = [];
         for (const item of candidateLines) {
           const rawCode = item.code.trim();
-          const generatedSku = rawCode || `OCR-${crypto.createHash("sha1").update(item.description.trim()).digest("hex").slice(0, 10).toUpperCase()}`;
+          const rawUpc = (item.upc ?? "").trim();
+          const canonicalUpc = normalizeUpc(rawUpc) ?? normalizeUpc(rawCode);
+          const upcCandidates = canonicalUpc ? buildBarcodeCandidates(canonicalUpc).candidates : [];
+          const generatedSku =
+            rawCode ||
+            canonicalUpc ||
+            `OCR-${crypto.createHash("sha1").update(item.description.trim()).digest("hex").slice(0, 10).toUpperCase()}`;
+
+          const parsedPack = Number(String(item.casePackSize ?? "").replace(/[^0-9]/g, ""));
+          const packSize = Number.isInteger(parsedPack) && parsedPack >= 1 && parsedPack <= 500 ? parsedPack : null;
+
+          const meta: Record<string, string> = {};
+          if (item.size?.trim()) meta.size = item.size.trim();
+          if (vendor?.trim()) meta.vendor = vendor.trim();
+          const bottleCostDec = parseDecimalStr(item.bottleCost ?? "");
+          const casePriceDec = parseDecimalStr(item.unitPrice ?? "");
+          if (bottleCostDec) meta.netBottleCost = bottleCostDec;
+          if (casePriceDec) meta.casePrice = casePriceDec;
+
           let product = await tx.product.findFirst({
-            where: { organizationId: orgId, OR: [{ sku: generatedSku }, ...(rawCode ? [{ upc: rawCode }] : [])] },
+            where: {
+              organizationId: orgId,
+              OR: [
+                { sku: generatedSku },
+                ...(upcCandidates.length > 0 ? [{ upc: { in: upcCandidates, mode: "insensitive" as const } }] : []),
+              ],
+            },
             include: { packageConversions: true },
           });
+
           if (!product && autoCreateProducts) {
             product = await tx.product.create({
               data: {
                 organizationId: orgId,
                 sku: generatedSku.slice(0, 80),
-                upc: /^\d{8,14}$/.test(rawCode) ? rawCode : null,
+                upc: canonicalUpc,
                 name: (item.description.trim() || generatedSku).slice(0, 160),
-                casePackSize: 1,
+                casePackSize: packSize ?? 1,
+                customFields: meta as Prisma.InputJsonValue,
               },
               include: { packageConversions: true },
             });
+            if (packSize && packSize > 1) {
+              await tx.packageConversion.create({
+                data: {
+                  organizationId: orgId,
+                  productId: product.id,
+                  fromUnit: "case",
+                  toUnit: product.baseUnit,
+                  multiplier: packSize,
+                },
+              });
+            }
+          } else if (product) {
+            const existingCustom =
+              product.customFields && typeof product.customFields === "object" && !Array.isArray(product.customFields)
+                ? (product.customFields as Record<string, unknown>)
+                : {};
+            const shouldUpgradePack = Boolean(packSize && packSize > 1 && (!product.casePackSize || product.casePackSize <= 1));
+            const patchData: Prisma.ProductUpdateInput = {};
+            if (!product.upc && canonicalUpc) patchData.upc = canonicalUpc;
+            if (shouldUpgradePack && packSize) patchData.casePackSize = packSize;
+            if (Object.keys(meta).length > 0) {
+              patchData.customFields = { ...existingCustom, ...meta } as Prisma.InputJsonValue;
+            }
+            if (Object.keys(patchData).length > 0) {
+              product = await tx.product.update({
+                where: { id: product.id },
+                data: patchData,
+                include: { packageConversions: true },
+              });
+            }
+            if (shouldUpgradePack && packSize) {
+              const hasConv = product.packageConversions.some((c) => c.fromUnit === "case" && c.toUnit === product!.baseUnit);
+              if (!hasConv) {
+                await tx.packageConversion.create({
+                  data: {
+                    organizationId: orgId,
+                    productId: product.id,
+                    fromUnit: "case",
+                    toUnit: product.baseUnit,
+                    multiplier: packSize,
+                  },
+                });
+              }
+            }
           }
+
           if (!product) {
             throw new BadRequestException(
               `No product in Inventory matches "${generatedSku}". Check "Auto-add missing items to Inventory" or save to "OCR Records".`,
@@ -1028,7 +1132,8 @@ export class OcrRecordsController {
             product.packageConversions.find((c) => c.fromUnit === "case" && c.toUnit === "each")?.multiplier ??
             product.casePackSize ??
             1;
-          prepared.push({ productId: product.id, quantity: qty, converted: (Number(qty) * Number(mult)).toFixed(4) });
+          const unitCost = bottleCostDec ?? casePriceDec;
+          prepared.push({ productId: product.id, quantity: qty, converted: (Number(qty) * Number(mult)).toFixed(4), unitCost });
         }
 
         const receipt = await tx.receipt.create({
@@ -1050,6 +1155,7 @@ export class OcrRecordsController {
               receivedQuantity: p.quantity,
               receivedUnit: "case",
               convertedEachQty: p.converted,
+              ...(p.unitCost ? { unitCost: p.unitCost } : {}),
             },
           });
         }

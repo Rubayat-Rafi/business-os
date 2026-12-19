@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { EffectiveFieldDefinition } from "@businessos/shared";
-import { apiRequest } from "../api.ts";
+import { apiRequest, errorText } from "../api.ts";
 import { DynamicCustomFields } from "./DynamicCustomFields.tsx";
 
 export interface PublishedFormSection {
@@ -113,36 +113,66 @@ export function ConfiguredCustomFieldSections({
 export function InlineConfigRequestWidget({ token, moduleKey }: { token: string; moduleKey: string }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const [sentMsg, setSentMsg] = useState("");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim()) return;
-    await apiRequest("/config-requests", {
-      token,
-      method: "POST",
-      body: { moduleKey, requestType: "new_field", title: title.trim(), details: { moduleKey } },
-    });
-    setTitle("");
-    setOpen(false);
-    setSentMsg("Sent. The admin sees it under Customize.");
+    const trimmed = title.trim();
+    if (trimmed.length < 3) {
+      setError("Describe the field you need (at least 3 characters).");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setSentMsg("");
+    try {
+      await apiRequest("/config-requests", {
+        token,
+        method: "POST",
+        body: { moduleKey, requestType: "new_field", title: trimmed, details: { moduleKey } },
+      });
+      setTitle("");
+      setOpen(false);
+      setSentMsg("Sent. The admin sees it under Customize.");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: "0.35rem" }}>
-      <button type="button" className="btn btn-sm" onClick={() => setOpen((v) => !v)}>
+      <button
+        type="button"
+        className="btn btn-sm"
+        onClick={() => {
+          setOpen((v) => !v);
+          setError("");
+        }}
+      >
         {open ? "Cancel" : "Ask for a new field"}
       </button>
       {sentMsg && <span style={{ fontSize: "0.74rem", color: "var(--ok)" }}>{sentMsg}</span>}
+      {error && (
+        <span role="alert" style={{ fontSize: "0.74rem", color: "var(--danger-text)" }}>
+          {error}
+        </span>
+      )}
       {open && (
         <form onSubmit={submit} className="inline-edit-box" style={{ display: "flex", gap: "0.4rem", marginTop: 0 }}>
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Which field or column do you need?"
+            disabled={busy}
             required
           />
-          <button type="submit" className="btn btn-primary btn-sm">Send</button>
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+            {busy ? "Sending..." : "Send"}
+          </button>
         </form>
       )}
     </div>

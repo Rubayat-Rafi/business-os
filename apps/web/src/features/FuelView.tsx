@@ -218,8 +218,10 @@ export function FuelView({
       ),
     );
     if (hit) {
+      setTab("loads");
+      setFilter("all");
       setExpanded((prev) => new Set(prev).add(hit.key));
-      window.setTimeout(() => document.getElementById(`load-${hit.key}`)?.scrollIntoView({ block: "center" }), 50);
+      window.setTimeout(() => document.getElementById(`load-${hit.key}`)?.scrollIntoView({ block: "center" }), 100);
     }
   }, [board, selectedRecordId]);
 

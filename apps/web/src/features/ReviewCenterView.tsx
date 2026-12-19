@@ -357,20 +357,31 @@ export function ReviewCenterView({
         const qs = filter ? `?status=${filter}` : "";
         const rows = await apiRequest<ReviewTaskRow[]>(`/review/tasks${qs}`, { token });
         setTasks(rows);
-        const chosen = rows.find((r) => r.id === preferId) ?? rows.find((r) => r.id === activeId) ?? rows[0] ?? null;
-        setActiveId(chosen?.id ?? "");
-        setDraft(chosen ? toDraft(chosen) : null);
+        setActiveId((currentId) => {
+          const chosen = rows.find((r) => r.id === preferId) ?? rows.find((r) => r.id === currentId) ?? rows[0] ?? null;
+          setDraft(chosen ? toDraft(chosen) : null);
+          return chosen?.id ?? "";
+        });
       } catch (err) {
         setError(errorText(err));
       }
     },
-    // activeId is read here on purpose: picking a file must not reload the list.
     [token, filter],
   );
 
   useEffect(() => {
     void refresh(selectedRecordId);
-  }, [refresh, selectedRecordId]);
+    // Only reload from the server when token or filter changes; picking a row is handled locally below.
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!selectedRecordId || !tasks) return;
+    const hit = tasks.find((r) => r.id === selectedRecordId);
+    if (hit && hit.id !== activeId) {
+      setActiveId(hit.id);
+      setDraft(toDraft(hit));
+    }
+  }, [selectedRecordId, tasks, activeId]);
 
   const active = tasks?.find((t) => t.id === activeId) ?? null;
   const editable = active?.status === "pending_review";
@@ -524,7 +535,40 @@ export function ReviewCenterView({
               placeholder="1, 4, 7"
               style={{ maxWidth: 240 }}
             />
-            <button type="button" className="btn btn-sm" onClick={async()=>{try{setBusy(true);const res=await apiRequest<{reviewIds:string[]}>(`/review/tasks/${active.id}/regroup`,{token,method:"POST",body:{starts:boundaries.split(",").map(s=>Number(s.trim()))}});await refresh(res.reviewIds[0]);}catch(e){setError(errorText(e));}finally{setBusy(false);}}}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                const parts = boundaries
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                const starts = parts.map((s) => Number(s));
+                const valid =
+                  starts.length > 0 &&
+                  starts.every((n) => Number.isInteger(n) && n >= 1) &&
+                  starts[0] === 1 &&
+                  starts.every((n, i) => i === 0 || n > starts[i - 1]!);
+                if (!valid) {
+                  setError("Enter comma-separated page numbers starting with 1, e.g. 1, 4, 7.");
+                  return;
+                }
+                setError("");
+                try {
+                  setBusy(true);
+                  const res = await apiRequest<{ reviewIds: string[] }>(`/review/tasks/${active.id}/regroup`, {
+                    token,
+                    method: "POST",
+                    body: { starts },
+                  });
+                  await refresh(res.reviewIds[0]);
+                } catch (e) {
+                  setError(errorText(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
               Apply grouping
             </button>
           </div>

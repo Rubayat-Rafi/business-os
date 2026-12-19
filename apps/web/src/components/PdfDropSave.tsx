@@ -106,6 +106,7 @@ export function PdfDropSave({
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
   const [busy, setBusy] = useState("");
   const [starts, setStarts] = useState("");
   const [useOpenAI, setUseOpenAI] = useState(false);
@@ -113,7 +114,14 @@ export function PdfDropSave({
   const [errors, setErrors] = useState<string[]>([]);
   const [done, setDone] = useState<string[]>([]);
 
-  async function uploadOne(file: File): Promise<PdfIntakeResult> {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  async function uploadOne(file: File): Promise<PdfIntakeResult | null> {
     if (file.size > MAX_BYTES) throw new Error(`"${file.name}" is larger than 15 MB. Send a smaller copy or a photo.`);
     if (file.size === 0) throw new Error(`"${file.name}" is empty.`);
     const contentBase64 = await fileToBase64(file);
@@ -130,13 +138,17 @@ export function PdfDropSave({
         ...(locationId ? { locationId } : {}),
       },
     });
-    for (;;) {
-      await new Promise(resolve=>setTimeout(resolve,1500));
-      const status=await apiRequest<{status:string;error?:string;result?:PdfIntakeResult}>(`/intake/queue/${job.jobId}`,{token});
+    const MAX_POLLS = 200;
+    for (let attempt = 0; attempt < MAX_POLLS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (!mountedRef.current) return null;
+      const status = await apiRequest<{ status: string; error?: string; result?: PdfIntakeResult }>(`/intake/queue/${job.jobId}`, { token });
+      if (!mountedRef.current) return null;
       setBusy(status.status === "queued" ? "File saved. Waiting to read..." : "File saved. Reading pages...");
-      if(status.result)return status.result;
-      if(status.status === "failed")throw new Error(status.error || "Reading failed. Original file retained.");
+      if (status.result) return status.result;
+      if (status.status === "failed") throw new Error(status.error || "Reading failed. Original file retained.");
     }
+    throw new Error("Reading is taking longer than expected. Check Document Inbox in a moment.");
   }
 
   /** Each file becomes its own item in Inbox. Files are sent one at a time so a phone on a slow line keeps up. */
@@ -148,16 +160,19 @@ export function PdfDropSave({
     const okMessages: string[] = [];
     const errMessages: string[] = [];
     for (let i = 0; i < files.length; i += 1) {
+      if (!mountedRef.current) return;
       const file = files[i]!;
       setBusy(files.length > 1 ? `Reading ${i + 1} of ${files.length}...` : "Reading the file...");
       try {
         const res = await uploadOne(file);
+        if (!res) return;
         okMessages.push(res.summaryMessage);
         onCompleted?.(res);
       } catch (err) {
         errMessages.push(files.length > 1 ? `${file.name}: ${errorText(err)}` : errorText(err));
       }
     }
+    if (!mountedRef.current) return;
     setUseOpenAI(false);
     setBusy("");
     setDone(okMessages);
