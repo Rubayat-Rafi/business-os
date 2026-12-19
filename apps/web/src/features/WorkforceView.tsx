@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Coffee, Download, LogIn, LogOut, Pencil, Play, Plus, Wrench } from "lucide-react";
-import { ApiError, apiRequest, errorText } from "../api.ts";
+import { ApiError, apiDownload, apiRequest, errorText } from "../api.ts";
 import { InlineConfigRequestWidget } from "../components/MetadataRenderer.tsx";
 import { Badge, Empty, Sheet, TableSkeleton, money, shortDate, storeLabel, type Tone } from "../components/ui.tsx";
 import { enqueueOfflineAttendancePunch } from "../platform/device.ts";
@@ -240,13 +240,7 @@ export function WorkforceView({
   async function downloadApproved() {
     setError("");
     try {
-      const res = await fetch("/api/v1/workforce/timesheets/export", { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error("The hours could not be downloaded. Try again.");
-      const blob = new Blob([await res.text()], { type: "text/csv;charset=utf-8;" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "approved-hours.csv";
-      a.click();
+      await apiDownload("/workforce/timesheets/export", token, "approved-hours.csv");
     } catch (err) {
       setError(errorText(err));
     }
@@ -807,9 +801,17 @@ function StaffSheet({
   const [name, setName] = useState(emp?.fullName ?? "");
   const [code, setCode] = useState(emp?.employeeCode ?? "");
   const [rate, setRate] = useState(emp?.hourlyRate ?? "");
-  const [storeId, setStoreId] = useState(defaultLocationId || locations[0]?.id || "");
+  const [storeIds, setStoreIds] = useState<string[]>(() => {
+    if (emp?.assignments?.length) return emp.assignments.map((a) => a.locationId);
+    const initial = defaultLocationId || locations[0]?.id || "";
+    return initial ? [initial] : [];
+  });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  function toggleStore(id: string) {
+    setStoreIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
 
   async function save() {
     setError("");
@@ -817,21 +819,21 @@ function StaffSheet({
     if (name.trim().length < 2) return setError("Enter the full name.");
     if (cleanRate && !/^\d+(?:\.\d{1,4})?$/.test(cleanRate)) return setError("The pay an hour is not a number.");
     if (!emp && code.trim().length < 2) return setError("Enter a staff number, for example E-104.");
-    if (!emp && !storeId) return setError("Pick the store.");
+    if (storeIds.length === 0) return setError("Pick at least one store.");
     setSaving(true);
     try {
       if (emp) {
         await apiRequest(`/workforce/employees/${emp.id}`, {
           token,
           method: "PATCH",
-          body: { fullName: name.trim(), hourlyRate: cleanRate || null },
+          body: { fullName: name.trim(), hourlyRate: cleanRate || null, locationIds: storeIds },
         });
         onSaved("Saved.");
       } else {
         await apiRequest("/workforce/employees", {
           token,
           method: "POST",
-          body: { fullName: name.trim(), employeeCode: code.trim(), hourlyRate: cleanRate || null, locationIds: [storeId] },
+          body: { fullName: name.trim(), employeeCode: code.trim(), hourlyRate: cleanRate || null, locationIds: storeIds },
         });
         onSaved(`${name.trim()} added.`);
       }
@@ -845,7 +847,7 @@ function StaffSheet({
   return (
     <Sheet
       title={emp ? `Edit ${emp.fullName}` : "Add a person"}
-      subtitle={emp ? undefined : "Their sign-in is set up separately by the owner."}
+      subtitle={emp ? undefined : "Their sign-in is set up separately under Stores."}
       onClose={onClose}
       footer={
         <>
@@ -877,18 +879,23 @@ function StaffSheet({
           <input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="12.50" />
         </label>
       </div>
-      {!emp && (
-        <label>
-          Store
-          <select value={storeId} onChange={(e) => setStoreId(e.target.value)}>
-            {locations.map((l) => (
-              <option key={l.id} value={l.id}>
-                {storeLabel(l)}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      <div>
+        <p className="section-label" style={{ marginTop: 0 }}>
+          Assigned stores
+        </p>
+        <div className="stack" style={{ gap: "0.45rem" }}>
+          {locations.map((l) => (
+            <label key={l.id} className="checkbox-label" style={{ fontWeight: 500 }}>
+              <input
+                type="checkbox"
+                checked={storeIds.includes(l.id)}
+                onChange={() => toggleStore(l.id)}
+              />
+              <span>{storeLabel(l)}</span>
+            </label>
+          ))}
+        </div>
+      </div>
     </Sheet>
   );
 }

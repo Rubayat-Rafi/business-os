@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Eye, FileText, Folder, Pencil, Plus } from "lucide-react";
-import { apiRequest, errorText } from "../api.ts";
+import { apiDownload, apiRequest, errorText } from "../api.ts";
 import { SegmentedMeterBar } from "../components/Charts.tsx";
 import { InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
@@ -126,12 +126,15 @@ export function VaultView({
   locations,
   selectedLocationId,
   selectedRecordId,
+  onSelectRecord,
 }: {
   token: string;
   locations: LocationRow[];
   selectedLocationId: string;
   selectedRecordId?: string;
+  onSelectRecord?: (id: string) => void;
 }) {
+  const lastHandledRecordId = useRef("");
   const [docs, setDocs] = useState<DocRow[]>([]);
   const [obligations, setObligations] = useState<ObligationRow[]>([]);
   const [members, setMembers] = useState<OrgMember[]>([]);
@@ -154,7 +157,7 @@ export function VaultView({
       const qs = new URLSearchParams();
       if (selectedLocationId) qs.set("locationId", selectedLocationId);
       const [docList, obList, memberList] = await Promise.all([
-        apiRequest<DocRow[]>("/documents", { token }),
+        apiRequest<DocRow[]>(`/documents${qs.toString() ? `?${qs.toString()}` : ""}`, { token }),
         apiRequest<ObligationRow[]>(`/obligations${qs.toString() ? `?${qs.toString()}` : ""}`, { token }),
         apiRequest<OrgMember[]>("/organizations/members", { token }).catch(() => [] as OrgMember[]),
       ]);
@@ -173,14 +176,20 @@ export function VaultView({
     void load();
   }, [load]);
 
-  // Opened from Today or the assistant: show that bill or that file.
+  // Opened from Today or the assistant: show that bill or that file once per deep link.
   useEffect(() => {
-    if (!selectedRecordId) return;
+    if (!selectedRecordId) {
+      lastHandledRecordId.current = "";
+      return;
+    }
+    if (lastHandledRecordId.current === selectedRecordId) return;
     if (obligations.some((o) => o.id === selectedRecordId)) {
+      lastHandledRecordId.current = selectedRecordId;
       setTab("due");
       setActiveObId(selectedRecordId);
     } else if (docs.some((d) => d.id === selectedRecordId)) {
       const d = docs.find((x) => x.id === selectedRecordId)!;
+      lastHandledRecordId.current = selectedRecordId;
       setTab("files");
       setActiveFolder(folderOf(d.documentType));
       setPreviewDocId(d.id);
@@ -216,13 +225,7 @@ export function VaultView({
   async function exportCsv() {
     setError("");
     try {
-      const res = await fetch("/api/v1/documents/export", { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error("The list could not be downloaded. Try again.");
-      const blob = new Blob([await res.text()], { type: "text/csv;charset=utf-8;" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "bills-and-files.csv";
-      a.click();
+      await apiDownload("/documents/export", token, "bills-and-files.csv");
     } catch (err) {
       setError(errorText(err));
     }
@@ -502,7 +505,10 @@ export function VaultView({
         <Sheet
           title={docs.find((d) => d.id === previewDocId)?.title ?? "File"}
           subtitle="The file as it was uploaded."
-          onClose={() => setPreviewDocId(null)}
+          onClose={() => {
+            setPreviewDocId(null);
+            if (selectedRecordId === previewDocId) onSelectRecord?.("");
+          }}
         >
           <SourcePreviewPanel token={token} documentId={previewDocId} />
         </Sheet>
@@ -541,9 +547,15 @@ export function VaultView({
           ob={activeOb}
           docs={docs}
           members={members}
-          onClose={() => setActiveObId("")}
+          onClose={() => {
+            setActiveObId("");
+            if (selectedRecordId === activeOb.id) onSelectRecord?.("");
+          }}
           onSaved={(msg, close) => {
-            if (close) setActiveObId("");
+            if (close) {
+              setActiveObId("");
+              if (selectedRecordId === activeOb.id) onSelectRecord?.("");
+            }
             done(msg);
           }}
         />

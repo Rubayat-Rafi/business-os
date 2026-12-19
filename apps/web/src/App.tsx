@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bot,
+  Building2,
   Cable,
   Clock,
   FileSpreadsheet,
@@ -22,7 +23,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { apiRequest, errorText } from "./api.ts";
+import { ApiError, apiRequest, errorText, setUnauthorizedHandler } from "./api.ts";
 import { storeLabel } from "./components/ui.tsx";
 import { AiOpsWorkflowView } from "./features/AiOpsWorkflowView.tsx";
 import { ChatbotDrawer } from "./features/ChatbotDrawer.tsx";
@@ -33,6 +34,7 @@ import { IntegrationsView } from "./features/IntegrationsView.tsx";
 import { InventoryView } from "./features/InventoryView.tsx";
 import { OcrScannerView } from "./features/OcrScannerView.tsx";
 import { ReviewCenterView } from "./features/ReviewCenterView.tsx";
+import { StoresView } from "./features/StoresView.tsx";
 import { VaultView } from "./features/VaultView.tsx";
 import { WorkforceView } from "./features/WorkforceView.tsx";
 import { flushOfflineAttendancePunches, getQueuedAttendancePunches } from "./platform/device.ts";
@@ -64,7 +66,32 @@ function readUrlState(): UrlState {
   };
 }
 
-function pushUrlState(next: UrlState) {
+const AUTH_TOKEN_KEY = "bos-auth-token";
+
+function readStoredToken(): string {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredToken(next: string): void {
+  try {
+    if (next) localStorage.setItem(AUTH_TOKEN_KEY, next);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function normalizedPathname(): string {
+  const path = window.location.pathname;
+  if (path === "/login" || path === "/login/") return "/";
+  return path;
+}
+
+function pushUrlState(next: UrlState, options?: { replace?: boolean }) {
   const params = new URLSearchParams();
   if (next.tab) params.set("tab", next.tab);
   if (next.store) params.set("store", next.store);
@@ -72,10 +99,43 @@ function pushUrlState(next: UrlState) {
   if (next.from) params.set("from", next.from);
   if (next.to) params.set("to", next.to);
   const qs = params.toString();
-  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+  const basePath = normalizedPathname();
+  const nextUrl = `${basePath}${qs ? `?${qs}` : ""}`;
   if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
-    window.history.pushState({}, "", nextUrl);
+    if (options?.replace) {
+      window.history.replaceState({}, "", nextUrl);
+    } else {
+      window.history.pushState({}, "", nextUrl);
+    }
   }
+}
+
+function resolveAllowedTab(requestedTab: string, profile: MeResponse): string {
+  const isEmployee = profile.activeRole === "employee";
+  const hasTenantScope = Boolean(profile.activeOrganizationId);
+  const manager = hasTenantScope && !isEmployee;
+  const allowed = new Set<string>();
+  if (manager) {
+    allowed.add("overview");
+    allowed.add("ocr");
+    allowed.add("fuel");
+    allowed.add("vault");
+    allowed.add("inventory");
+    allowed.add("review");
+    allowed.add("stores");
+    allowed.add("integrations");
+  }
+  if (hasTenantScope) allowed.add("workforce");
+  if (hasTenantScope && isEmployee) allowed.add("fuel_log");
+  if (profile.user.isPlatformAdmin) {
+    allowed.add("founder");
+    allowed.add("aiops");
+  }
+  if (requestedTab && allowed.has(requestedTab)) return requestedTab;
+  if (profile.user.isPlatformAdmin && !hasTenantScope) return "founder";
+  if (isEmployee) return "workforce";
+  if (manager) return "overview";
+  return "workforce";
 }
 
 const NAV_ICONS: Record<string, LucideIcon> = {
@@ -87,6 +147,7 @@ const NAV_ICONS: Record<string, LucideIcon> = {
   vault: Folder,
   inventory: Package,
   workforce: Clock,
+  stores: Building2,
   integrations: Cable,
   founder: SlidersHorizontal,
   aiops: Bot,
@@ -102,9 +163,6 @@ interface NavCounts {
   fuel: number;
 }
 
-/** The only pages an employee account opens. */
-const EMPLOYEE_TABS = ["workforce", "fuel_log"];
-
 function getInitials(name: string): string {
   const parts = name.replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/);
   return ((parts[0]?.[0] ?? "B") + (parts[1]?.[0] ?? "")).toUpperCase();
@@ -119,10 +177,14 @@ export function App() {
       return "light";
     }
   });
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(() => readStoredToken());
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [me, setMe] = useState<MeResponse | null>(null);
+  const meRef = useRef<MeResponse | null>(null);
+  meRef.current = me;
+  const [restoringSession, setRestoringSession] = useState(() => Boolean(readStoredToken()));
+  const [sessionRetryTick, setSessionRetryTick] = useState(0);
   const [activeTab, setActiveTab] = useState(initialUrl.tab || "overview");
   const [selectedLocationId, setSelectedLocationId] = useState(initialUrl.store);
   const [selectedRecordId, setSelectedRecordId] = useState(initialUrl.record);
@@ -132,10 +194,39 @@ export function App() {
   const [showNewMenu, setShowNewMenu] = useState(false);
 
   const [loginError, setLoginError] = useState("");
+  const [appError, setAppError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   const [offlineCount, setOfflineCount] = useState(() => getQueuedAttendancePunches().length);
   const [syncNote, setSyncNote] = useState("");
   const [navCounts, setNavCounts] = useState<NavCounts>({ inbox: 0, fuel: 0 });
+
+  const setSessionToken = useCallback((next: string) => {
+    writeStoredToken(next);
+    setToken(next);
+  }, []);
+
+  const signOut = useCallback((reason?: string) => {
+    writeStoredToken("");
+    setToken("");
+    setMe(null);
+    setRestoringSession(false);
+    setSelectedLocationId("");
+    setSelectedRecordId("");
+    setDateFrom("");
+    setDateTo("");
+    setReturnedFromToday(false);
+    setShowNewMenu(false);
+    setSyncNote("");
+    setAppError("");
+    setNavCounts({ inbox: 0, fuel: 0 });
+    setLoginError(reason ?? "");
+    window.history.replaceState({}, "", "/");
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler((msg) => signOut(msg));
+    return () => setUnauthorizedHandler(null);
+  }, [signOut]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -159,8 +250,18 @@ export function App() {
   useEffect(() => {
     const onPopState = () => {
       const st = readUrlState();
-      if (st.tab) setActiveTab(st.tab);
-      setSelectedLocationId(st.store);
+      const profile = meRef.current;
+      if (profile) {
+        setActiveTab(resolveAllowedTab(st.tab, profile));
+        const allowedStore =
+          st.store && profile.accessibleLocations.some((l) => l.id === st.store) ? st.store : "";
+        setSelectedLocationId(allowedStore);
+      } else if (st.tab) {
+        setActiveTab(st.tab);
+        setSelectedLocationId(st.store);
+      } else {
+        setSelectedLocationId(st.store);
+      }
       setSelectedRecordId(st.record);
       setDateFrom(st.from);
       setDateTo(st.to);
@@ -196,7 +297,7 @@ export function App() {
         method: "POST",
         body: { email, password },
       });
-      setToken(data.accessToken);
+      setSessionToken(data.accessToken);
     } catch (err) {
       setLoginError(errorText(err));
     }
@@ -213,39 +314,52 @@ export function App() {
         method: "POST",
         body: { email: devEmail, password: devPass },
       });
-      setToken(data.accessToken);
+      setSessionToken(data.accessToken);
     } catch (err) {
       setLoginError(errorText(err));
     }
   }
 
   useEffect(() => {
-    if (!token) return;
+    if (!token) {
+      setRestoringSession(false);
+      return;
+    }
+    let cancelled = false;
+    setRestoringSession(true);
     apiRequest<MeResponse>("/me", { token })
       .then((profile) => {
+        if (cancelled) return;
         setMe(profile);
+        setLoginError("");
+        setAppError("");
+        setRestoringSession(false);
         const urlState = readUrlState();
         const allowedStore =
           urlState.store && profile.accessibleLocations.some((l) => l.id === urlState.store)
             ? urlState.store
             : "";
-
-        let nextTab = urlState.tab;
-        if (!nextTab) {
-          if (profile.user.isPlatformAdmin && !profile.activeOrganizationId) nextTab = "founder";
-          else if (profile.activeRole === "employee") nextTab = "workforce";
-          else nextTab = "overview";
-        }
-        if (profile.activeRole === "employee" && !EMPLOYEE_TABS.includes(nextTab)) {
-          nextTab = "workforce";
-        }
-
+        const nextTab = resolveAllowedTab(urlState.tab, profile);
         setSelectedLocationId(allowedStore);
         setActiveTab(nextTab);
-        pushUrlState({ tab: nextTab, store: allowedStore, record: urlState.record, from: urlState.from, to: urlState.to });
+        pushUrlState(
+          { tab: nextTab, store: allowedStore, record: urlState.record, from: urlState.from, to: urlState.to },
+          { replace: true },
+        );
       })
-      .catch((err) => setLoginError(errorText(err)));
-  }, [token]);
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          signOut(errorText(err));
+          return;
+        }
+        setRestoringSession(false);
+        setLoginError(errorText(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, sessionRetryTick, signOut]);
 
   useEffect(() => {
     if (!token || !me?.activeOrganizationId || me.activeRole === "employee") return;
@@ -254,18 +368,78 @@ export function App() {
       .catch(() => setNavCounts({ inbox: 0, fuel: 0 }));
   }, [token, me, activeTab, refreshTick]);
 
+  const reloadMe = useCallback(() => {
+    if (!token) return;
+    apiRequest<MeResponse>("/me", { token })
+      .then((profile) => {
+        setMe(profile);
+        setRefreshTick((n) => n + 1);
+      })
+      .catch(() => undefined);
+  }, [token]);
+
   async function switchOrganization(orgId: string) {
+    setAppError("");
     try {
       const res = await apiRequest<{ accessToken: string }>("/auth/switch-organization", {
         token,
         method: "POST",
         body: { organizationId: orgId },
       });
-      setToken(res.accessToken);
+      setReturnedFromToday(false);
+      setSessionToken(res.accessToken);
       updateRoute({ store: "", record: "" });
     } catch (err) {
-      setLoginError(errorText(err));
+      setAppError(errorText(err));
     }
+  }
+
+  if (token && !me && restoringSession) {
+    return (
+      <div className="login-shell">
+        <main className="login-card" style={{ maxWidth: 380, textAlign: "center" }}>
+          <div className="brand-lockup" style={{ justifyContent: "center" }}>
+            <div className="brand-mark">B</div>
+            <span>BusinessOS Books</span>
+          </div>
+          <p className="muted" style={{ margin: "0.75rem 0 0" }}>
+            Restoring your session...
+          </p>
+        </main>
+      </div>
+    );
+  }
+
+  if (token && !me && loginError) {
+    return (
+      <div className="login-shell">
+        <main className="login-card" style={{ maxWidth: 420 }}>
+          <div className="brand-lockup">
+            <div className="brand-mark">B</div>
+            <span>BusinessOS Books</span>
+          </div>
+          <h1>Could not restore session</h1>
+          <div role="alert" className="alert-banner error">
+            {loginError}
+          </div>
+          <div className="row" style={{ marginTop: "1rem" }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setLoginError("");
+                setSessionRetryTick((n) => n + 1);
+              }}
+            >
+              Retry
+            </button>
+            <button type="button" className="btn" onClick={() => signOut()}>
+              Sign in with another account
+            </button>
+          </div>
+        </main>
+      </div>
+    );
   }
 
   if (!token || !me) {
@@ -389,6 +563,7 @@ export function App() {
       : []),
     ...(hasTenantScope ? [{ key: "workforce", label: isEmployee ? "My shifts" : "Workforce", section: manager ? "Operations" : undefined }] : []),
     ...(hasTenantScope && isEmployee ? [{ key: "fuel_log", label: "Fuel delivery" }] : []),
+    ...(manager ? [{ key: "stores", label: "Stores", section: "Operations" }] : []),
     ...(manager ? [{ key: "integrations", label: "Connections", section: "Operations" }] : []),
     ...(me.user.isPlatformAdmin ? [{ key: "founder", label: "Customize", section: "Admin" }] : []),
     ...(me.user.isPlatformAdmin ? [{ key: "aiops", label: "Rules and AI", section: "Admin" }] : []),
@@ -410,7 +585,8 @@ export function App() {
   }
 
   const roleLabel = me.user.isPlatformAdmin ? "Admin" : isEmployee ? "Team member" : (me.activeRole ?? "").replace(/_/g, " ");
-  const activeNavLabel = navItems.find((item) => item.key === activeTab)?.label ?? "Workspace";
+  const safeActiveTab = resolveAllowedTab(activeTab, me);
+  const activeNavLabel = navItems.find((item) => item.key === safeActiveTab)?.label ?? "Workspace";
 
   return (
     <div className="app-shell">
@@ -439,7 +615,7 @@ export function App() {
               {item.section && navItems[i - 1]?.section !== item.section && <div className="nav-section-label">{item.section}</div>}
               <button
                 type="button"
-                className={`nav-btn ${activeTab === item.key ? "active" : ""}`}
+                className={`nav-btn ${safeActiveTab === item.key ? "active" : ""}`}
                 onClick={() => {
                   setReturnedFromToday(false);
                   updateRoute({ tab: item.key, record: "" });
@@ -466,10 +642,7 @@ export function App() {
             className="btn btn-ghost btn-sm"
             aria-label="Sign out"
             title="Sign out"
-            onClick={() => {
-              setToken("");
-              setMe(null);
-            }}
+            onClick={() => signOut()}
           >
             <LogOut />
           </button>
@@ -480,7 +653,7 @@ export function App() {
         <header className="topbar">
           <div className="topbar-controls">
             <span className="topbar-crumb hide-on-mobile">
-              <NavIcon name={activeTab} />
+              <NavIcon name={safeActiveTab} />
               <span>{activeNavLabel}</span>
             </span>
 
@@ -503,7 +676,7 @@ export function App() {
                 ))}
               </select>
             )}
-            {hasTenantScope && !isEmployee && activeTab === "overview" && (
+            {hasTenantScope && !isEmployee && safeActiveTab === "overview" && (
               <>
                 <input type="date" aria-label="From date" value={dateFrom} onChange={(e) => updateRoute({ from: e.target.value })} />
                 <input type="date" aria-label="To date" value={dateTo} onChange={(e) => updateRoute({ to: e.target.value })} />
@@ -536,7 +709,7 @@ export function App() {
                 Send {offlineCount} saved clock {offlineCount === 1 ? "punch" : "punches"}
               </button>
             )}
-            {manager && activeTab !== "ocr" && (
+            {manager && safeActiveTab !== "ocr" && (
               <button type="button" className="btn btn-sm btn-primary hide-on-mobile" onClick={() => launchQuickDestination("ocr")}>
                 <ScanText />
                 <span>Scan Receipt</span>
@@ -554,18 +727,24 @@ export function App() {
             <button
               type="button"
               className="btn btn-sm hide-on-mobile"
-              onClick={() => {
-                setToken("");
-                setMe(null);
-              }}
+              onClick={() => signOut()}
             >
               Sign out
             </button>
           </div>
         </header>
 
-        <main className="content" key={`${activeTab}-${refreshTick}`}>
-          {returnedFromToday && activeTab !== "overview" && (
+        <main className="content" key={`${safeActiveTab}-${refreshTick}`}>
+          {appError && (
+            <div role="alert" className="alert-banner error" style={{ marginBottom: "0.85rem" }}>
+              <span style={{ flex: 1 }}>{appError}</span>
+              <button type="button" className="btn btn-sm btn-ghost" aria-label="Dismiss error" onClick={() => setAppError("")}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {returnedFromToday && safeActiveTab !== "overview" && (
             <div style={{ marginBottom: "0.75rem" }}>
               <button
                 type="button"
@@ -581,7 +760,7 @@ export function App() {
             </div>
           )}
 
-          {activeTab === "review" && hasTenantScope && (
+          {safeActiveTab === "review" && hasTenantScope && (
             <ReviewCenterView
               token={token}
               locations={me.accessibleLocations}
@@ -591,7 +770,7 @@ export function App() {
               onSelectRecord={(recId) => updateRoute({ record: recId })}
             />
           )}
-          {activeTab === "overview" && hasTenantScope && (
+          {safeActiveTab === "overview" && hasTenantScope && (
             <DashboardView
               token={token}
               orgName={activeOrgName}
@@ -599,18 +778,25 @@ export function App() {
               dateFrom={dateFrom}
               dateTo={dateTo}
               onOpenRecord={openRecordFromToday}
-              onNavigate={(tab) => updateRoute({ tab, record: "" })}
+              onNavigate={(tab, locationId) =>
+                updateRoute({
+                  tab,
+                  record: "",
+                  ...(locationId ? { store: locationId } : {}),
+                })
+              }
             />
           )}
-          {activeTab === "vault" && hasTenantScope && (
+          {safeActiveTab === "vault" && hasTenantScope && (
             <VaultView
               token={token}
               locations={me.accessibleLocations}
               selectedLocationId={selectedLocationId}
               selectedRecordId={selectedRecordId}
+              onSelectRecord={(recId) => updateRoute({ record: recId })}
             />
           )}
-          {activeTab === "fuel" && hasTenantScope && (
+          {safeActiveTab === "fuel" && hasTenantScope && (
             <FuelView
               token={token}
               locations={me.accessibleLocations}
@@ -618,10 +804,10 @@ export function App() {
               selectedRecordId={selectedRecordId}
             />
           )}
-          {activeTab === "fuel_log" && hasTenantScope && isEmployee && (
+          {safeActiveTab === "fuel_log" && hasTenantScope && isEmployee && (
             <EmployeeFuelView token={token} locations={me.accessibleLocations} selectedLocationId={selectedLocationId} />
           )}
-          {activeTab === "inventory" && hasTenantScope && (
+          {safeActiveTab === "inventory" && hasTenantScope && (
             <InventoryView
               token={token}
               locations={me.accessibleLocations}
@@ -629,7 +815,7 @@ export function App() {
               selectedRecordId={selectedRecordId}
             />
           )}
-          {activeTab === "ocr" && hasTenantScope && (
+          {safeActiveTab === "ocr" && hasTenantScope && (
             <OcrScannerView
               token={token}
               locations={me.accessibleLocations}
@@ -639,7 +825,7 @@ export function App() {
               onNavigate={(tab) => updateRoute({ tab, record: "" })}
             />
           )}
-          {activeTab === "workforce" && hasTenantScope && (
+          {safeActiveTab === "workforce" && hasTenantScope && (
             <WorkforceView
               token={token}
               locations={me.accessibleLocations}
@@ -649,9 +835,17 @@ export function App() {
               onOfflineQueueChange={setOfflineCount}
             />
           )}
-          {activeTab === "integrations" && hasTenantScope && <IntegrationsView token={token} />}
-          {activeTab === "founder" && me.user.isPlatformAdmin && <FounderStudioView token={token} />}
-          {activeTab === "aiops" && me.user.isPlatformAdmin && <AiOpsWorkflowView token={token} />}
+          {safeActiveTab === "stores" && manager && (
+            <StoresView
+              token={token}
+              activeRole={me.activeRole}
+              isPlatformAdmin={me.user.isPlatformAdmin}
+              onLocationsChanged={reloadMe}
+            />
+          )}
+          {safeActiveTab === "integrations" && hasTenantScope && <IntegrationsView token={token} />}
+          {safeActiveTab === "founder" && me.user.isPlatformAdmin && <FounderStudioView token={token} />}
+          {safeActiveTab === "aiops" && me.user.isPlatformAdmin && <AiOpsWorkflowView token={token} />}
         </main>
       </div>
 
@@ -720,6 +914,13 @@ export function App() {
                     <span>See who is clocked in &amp; attendance</span>
                   </div>
                 </button>
+                <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("stores")}>
+                  <Building2 />
+                  <div>
+                    <strong>Add or Manage Stores</strong>
+                    <span>Create stores &amp; assign team access</span>
+                  </div>
+                </button>
                 <button type="button" className="qb-new-link" onClick={() => launchQuickDestination("integrations")}>
                   <Cable />
                   <div>
@@ -747,7 +948,7 @@ export function App() {
           <button
             key={item.key}
             type="button"
-            className={activeTab === item.key ? "active" : ""}
+            className={safeActiveTab === item.key ? "active" : ""}
             onClick={() => updateRoute({ tab: item.key, record: "" })}
           >
             <NavIcon name={item.key} />

@@ -294,6 +294,7 @@ export class WorkforceController {
     const schema = z.object({
       fullName: z.string().min(2).max(120).optional(),
       hourlyRate: z.string().regex(/^\d+(?:\.\d{1,4})?$/).nullable().optional(),
+      locationIds: z.array(z.string().uuid()).min(1).optional(),
     });
     const parsed = schema.safeParse(body);
     if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
@@ -302,12 +303,49 @@ export class WorkforceController {
     const existing = await this.prisma.employee.findFirst({ where: { id, organizationId: orgId } });
     if (!existing) throw new NotFoundException({ code: ERROR_CODES.RESOURCE_NOT_FOUND, message: "Employee not found" });
 
-    return this.prisma.employee.update({
-      where: { id: existing.id },
-      data: {
-        ...(parsed.data.fullName !== undefined ? { fullName: parsed.data.fullName } : {}),
-        ...(parsed.data.hourlyRate !== undefined ? { hourlyRate: parsed.data.hourlyRate } : {}),
-      },
+    if (parsed.data.locationIds) {
+      const locs = await this.prisma.location.findMany({
+        where: { organizationId: orgId, id: { in: parsed.data.locationIds } },
+        select: { id: true },
+      });
+      if (locs.length !== parsed.data.locationIds.length) {
+        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Invalid locationIds" });
+      }
+      if (
+        principal.allowedLocationIds !== "ALL" &&
+        parsed.data.locationIds.some((locId) => !principal.allowedLocationIds.includes(locId))
+      ) {
+        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Location denied" });
+      }
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.employee.update({
+        where: { id: existing.id },
+        data: {
+          ...(parsed.data.fullName !== undefined ? { fullName: parsed.data.fullName } : {}),
+          ...(parsed.data.hourlyRate !== undefined ? { hourlyRate: parsed.data.hourlyRate } : {}),
+        },
+      });
+      if (parsed.data.locationIds) {
+        await tx.employeeLocationAssignment.deleteMany({
+          where: { organizationId: orgId, employeeId: existing.id },
+        });
+        for (let i = 0; i < parsed.data.locationIds.length; i++) {
+          await tx.employeeLocationAssignment.create({
+            data: {
+              organizationId: orgId,
+              employeeId: existing.id,
+              locationId: parsed.data.locationIds[i]!,
+              isPrimary: i === 0,
+            },
+          });
+        }
+      }
+      return tx.employee.findUnique({
+        where: { id: existing.id },
+        include: { assignments: { include: { location: { select: { id: true, code: true, name: true } } } } },
+      });
     });
   }
 

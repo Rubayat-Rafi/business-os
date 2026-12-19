@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
 import { DonutBreakdownChart, GroupedBarChart, SegmentedMeterBar, type StoreBarDatum } from "../components/Charts.tsx";
-import type { PublishedViewsResult } from "../components/MetadataRenderer.tsx";
 import { Badge, Empty, TableSkeleton, money, shortDate } from "../components/ui.tsx";
 
 interface OverviewResponse {
@@ -97,7 +96,7 @@ export function DashboardView({
   dateFrom: string;
   dateTo: string;
   onOpenRecord: (tab: string, recordId: string, locationId?: string | null) => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, locationId?: string) => void;
 }) {
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [ocrRows, setOcrRows] = useState<OcrSummaryRow[]>([]);
@@ -105,19 +104,31 @@ export function DashboardView({
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const qs = selectedLocationId ? `?locationId=${encodeURIComponent(selectedLocationId)}` : "";
+    let active = true;
+    const params = new URLSearchParams();
+    if (selectedLocationId) params.set("locationId", selectedLocationId);
+    if (dateFrom) params.set("from", dateFrom);
+    if (dateTo) params.set("to", dateTo);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+
     Promise.all([
       apiRequest<OverviewResponse>(`/dashboard/overview${qs}`, { token }),
       apiRequest<OcrSummaryRow[]>(`/ocr-records${qs}`, { token }).catch(() => []),
-      apiRequest<PublishedViewsResult>("/views", { token }).catch(() => null),
     ])
       .then(([res, ocr]) => {
+        if (!active) return;
         setData(res);
         setOcrRows(Array.isArray(ocr) ? ocr : []);
         setError("");
       })
-      .catch((err) => setError(errorText(err)));
-  }, [token, selectedLocationId]);
+      .catch((err) => {
+        if (!active) return;
+        setError(errorText(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, selectedLocationId, dateFrom, dateTo]);
 
   if (error) {
     return (
@@ -184,7 +195,8 @@ export function DashboardView({
       { key: "bills", label: "Bills open", value: s.openObligations, color: "#e97700" },
       { key: "stock", label: "Low stock", value: s.lowStockCount, color: "#0077c5" },
     ],
-    onClick: () => onNavigate(s.fuelFlags > 0 ? "fuel" : s.openObligations > 0 ? "vault" : "inventory"),
+    onClick: () =>
+      onNavigate(s.fuelFlags > 0 ? "fuel" : s.openObligations > 0 ? "vault" : "inventory", s.locationId),
   }));
 
   return (

@@ -347,9 +347,19 @@ export class DocumentsController {
   @RequireTenantScope()
   @RequirePermissions(PERMISSIONS.DOCUMENT_READ)
   @Get()
-  async listDocuments(@CurrentPrincipal() principal: AuthenticatedPrincipal) {
+  async listDocuments(
+    @CurrentPrincipal() principal: AuthenticatedPrincipal,
+    @Query("locationId") locationId?: string,
+  ) {
     const orgId = principal.organizationId!;
-    const where: Prisma.DocumentWhereInput =
+    if (locationId && principal.allowedLocationIds !== "ALL" && !principal.allowedLocationIds.includes(locationId)) {
+      throw new ForbiddenException({
+        code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE,
+        message: "Location access denied",
+      });
+    }
+
+    const scopeWhere: Prisma.DocumentWhereInput =
       principal.allowedLocationIds === "ALL"
         ? { organizationId: orgId }
         : {
@@ -361,6 +371,20 @@ export class DocumentsController {
                 : []),
             ],
           };
+
+    const where: Prisma.DocumentWhereInput = locationId
+      ? {
+          AND: [
+            scopeWhere,
+            {
+              OR: [
+                { documentLocations: { some: { locationId } } },
+                { scopeType: "organization" },
+              ],
+            },
+          ],
+        }
+      : scopeWhere;
 
     const docs = await this.prisma.document.findMany({
       where,

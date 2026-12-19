@@ -401,8 +401,17 @@ describe("BusinessOS Step 2 Modules Integration", () => {
     expect(empList.body).toHaveLength(1);
     const empId = empList.body[0].id as string;
 
-    const shiftBody = { employeeId: empId, locationId: store1.id,
-      scheduledStartUtc: "2026-12-18T22:00:00.000Z", scheduledEndUtc: "2026-12-19T06:00:00.000Z" };
+    // Anchor overnight shift timestamps relative to now so employee punches stay inside the 72-hour window.
+    const anchorMs = Math.floor((Date.now() - 24 * 3_600_000) / 3_600_000) * 3_600_000;
+    const atOffset = (minutes: number) => new Date(anchorMs + minutes * 60_000).toISOString();
+    const shiftStart = atOffset(0);
+    const shiftEnd = atOffset(8 * 60);
+    const shiftBody = {
+      employeeId: empId,
+      locationId: store1.id,
+      scheduledStartUtc: shiftStart,
+      scheduledEndUtc: shiftEnd,
+    };
     await request(app.getHttpServer()).post("/api/v1/workforce/shifts")
       .set("Authorization", `Bearer ${summitOwnerToken}`).send(shiftBody).expect(201);
     await request(app.getHttpServer()).post("/api/v1/workforce/shifts")
@@ -421,7 +430,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         locationId: store1.id,
         eventType: "clock_in",
-        eventTimeUtc: "2026-12-10T22:00:00.000Z",
+        eventTimeUtc: shiftStart,
         clientEventId: "evt-clockin-1",
       })
       .expect(201);
@@ -433,7 +442,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         locationId: store1.id,
         eventType: "clock_in",
-        eventTimeUtc: "2026-12-10T22:00:00.000Z",
+        eventTimeUtc: shiftStart,
         clientEventId: "evt-clockin-1",
       })
       .expect(201);
@@ -446,7 +455,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         locationId: store1.id,
         eventType: "clock_in",
-        eventTimeUtc: "2026-12-10T22:05:00.000Z",
+        eventTimeUtc: atOffset(5),
         clientEventId: "evt-clockin-dup",
       })
       .expect(409);
@@ -458,7 +467,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         locationId: store1.id,
         eventType: "break_start",
-        eventTimeUtc: "2026-12-11T02:00:00.000Z",
+        eventTimeUtc: atOffset(4 * 60),
         clientEventId: "evt-brk-1",
       })
       .expect(201);
@@ -469,7 +478,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         locationId: store1.id,
         eventType: "break_end",
-        eventTimeUtc: "2026-12-11T02:30:00.000Z",
+        eventTimeUtc: atOffset(4 * 60 + 30),
         clientEventId: "evt-brk-2",
       })
       .expect(201);
@@ -480,7 +489,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         locationId: store1.id,
         eventType: "clock_out",
-        eventTimeUtc: "2026-12-11T06:00:00.000Z",
+        eventTimeUtc: shiftEnd,
         clientEventId: "evt-clockout-1",
       })
       .expect(201);
@@ -492,8 +501,8 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .send({
         employeeId: empId,
         locationId: store1.id,
-        periodStartUtc: "2026-12-10T00:00:00.000Z",
-        periodEndUtc: "2026-12-12T00:00:00.000Z",
+        periodStartUtc: atOffset(-2 * 60),
+        periodEndUtc: atOffset(10 * 60),
       })
       .expect(201);
     expect(ts.body.regularMinutes).toBe(450);
@@ -520,7 +529,7 @@ describe("BusinessOS Step 2 Modules Integration", () => {
       .get("/api/v1/dashboard/overview")
       .set("Authorization", `Bearer ${summitOwnerToken}`)
       .expect(200);
-    expect(dash.body.storeComparison.length).toBeGreaterThanOrEqual(10);
+    expect(dash.body.storeComparison).toHaveLength(summitLocations.length);
     expect(Number(dash.body.kpis.fuelRecoveredCredit)).toBe(200);
   });
 });

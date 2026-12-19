@@ -58,7 +58,104 @@ node scripts/start-with-openai.mjs --restart
 
 ---
 
-## 4. Hosting with Docker Compose (Any VPS / Server)
+## 4. Hosting on Hostinger VPS (Ubuntu, Without Docker)
+
+You can run BusinessOS directly on a Hostinger KVM/Ubuntu VPS using Node.js, PostgreSQL, PM2, and Nginx—no Docker needed.
+
+1. **Install Node.js 22, pnpm, PostgreSQL, Nginx, and PM2 on the VPS**:
+   ```bash
+   sudo apt update && sudo apt install -y curl git postgresql postgresql-contrib nginx python3 python3-venv python3-pip libgomp1
+   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+   sudo apt install -y nodejs
+   sudo corepack enable
+   sudo npm install -g pm2
+   ```
+
+2. **Create the PostgreSQL database and user**:
+   ```bash
+   sudo -u postgres psql -c "CREATE USER businessos WITH PASSWORD 'CHANGE_THIS_STRONG_DB_PASSWORD';"
+   sudo -u postgres psql -c "CREATE DATABASE businessos OWNER businessos;"
+   ```
+
+3. **Clone and install dependencies**:
+   ```bash
+   git clone <YOUR_GITHUB_REPO_URL> /var/www/businessos
+   cd /var/www/businessos
+   pnpm install
+   pnpm db:generate
+   ```
+
+4. **Configure `.env`** (replace secrets using `openssl rand -hex 32`):
+   ```env
+   NODE_ENV=production
+   PORT=3001
+   SERVE_WEB=true
+   WEB_ORIGIN=https://your-domain.com
+   DATABASE_URL=postgresql://businessos:CHANGE_THIS_STRONG_DB_PASSWORD@127.0.0.1:5432/businessos?schema=public
+   AUTH_TOKEN_SECRET=REPLACE_WITH_OPENSSL_RAND_HEX_32
+   STORAGE_SIGNING_SECRET=REPLACE_WITH_OPENSSL_RAND_HEX_32
+   EMAIL_WEBHOOK_SECRET=REPLACE_WITH_OPENSSL_RAND_HEX_32
+   STORAGE_DRIVER=local
+   LOCAL_STORAGE_ROOT=/var/www/businessos/.data/private-storage
+   BUSINESSOS_OCR_ENGINE=auto
+   # Optional OpenAI / ChatGPT features:
+   DOCUMENT_EXTRACTION_PROVIDER=openai
+   DOCUMENT_EXTRACTION_MODEL=gpt-5.4-mini
+   OPENAI_CHAT_MODEL=gpt-5.4-mini
+   OPENAI_API_KEY=
+   ```
+
+5. **Optional: Set up Python OCR (`--fast` for VPS)**:
+   ```bash
+   ./scripts/setup-ocr.sh --fast
+   ```
+
+6. **Build, migrate, and bootstrap the Founder Admin**:
+   ```bash
+   set -a && source .env && set +a
+   pnpm build
+   pnpm db:migrate
+   BOOTSTRAP_FOUNDER_EMAIL="admin@yourdomain.com" BOOTSTRAP_FOUNDER_PASSWORD="YourStrongPassword16+" pnpm db:bootstrap
+   ```
+
+7. **Start API + Worker with PM2** (loads `.env` via Node `--env-file`; API serves `apps/web/dist` and `/api/v1`):
+   ```bash
+   pm2 start apps/api/dist/main.js --name businessos-api --node-args="--env-file=.env"
+   pm2 start apps/worker/dist/main.js --name businessos-worker --node-args="--env-file=.env"
+   pm2 save
+   pm2 startup
+   ```
+
+8. **Configure Nginx reverse proxy** (`/etc/nginx/sites-available/businessos`, with `client_max_body_size 25m` for PDF/photo uploads):
+   ```nginx
+   server {
+       listen 80;
+       server_name your-domain.com;
+       client_max_body_size 25m;
+
+       location / {
+           proxy_pass http://127.0.0.1:3001;
+           proxy_http_version 1.1;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection 'upgrade';
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+   }
+   ```
+   Enable the site and add free HTTPS with Certbot:
+   ```bash
+   sudo ln -s /etc/nginx/sites-available/businessos /etc/nginx/sites-enabled/
+   sudo nginx -t && sudo systemctl reload nginx
+   sudo apt install -y certbot python3-certbot-nginx
+   sudo certbot --nginx -d your-domain.com
+   ```
+
+---
+
+## 5. Hosting with Docker Compose (Any VPS / Server)
 
 ```bash
 cp .env.example .env

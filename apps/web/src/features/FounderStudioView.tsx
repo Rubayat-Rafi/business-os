@@ -54,6 +54,7 @@ const DEFAULT_DASHBOARD_WIDGETS = [
 export function FounderStudioView({ token }: { token: string }) {
   const [section, setSection] = useState<StudioSection>("fields");
   const [orgs, setOrgs] = useState<OrgOption[]>([]);
+  const [orgsLoaded, setOrgsLoaded] = useState(false);
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [targetOrgId, setTargetOrgId] = useState("");
   const [moduleKey, setModuleKey] = useState("fuel_delivery");
@@ -98,17 +99,33 @@ export function FounderStudioView({ token }: { token: string }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    try {
-      const [orgList, locList] = await Promise.all([
-        apiRequest<OrgOption[]>("/organizations", { token }),
-        apiRequest<LocationOption[]>("/locations", { token }).catch(() => [] as LocationOption[]),
-      ]);
-      setOrgs(orgList);
-      setLocations(locList);
-      const effectiveOrg = targetOrgId || orgList[0]?.id || "";
-      if (effectiveOrg && !targetOrgId) setTargetOrgId(effectiveOrg);
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      apiRequest<OrgOption[]>("/organizations", { token }),
+      apiRequest<LocationOption[]>("/locations", { token }).catch(() => [] as LocationOption[]),
+    ])
+      .then(([orgList, locList]) => {
+        if (!active) return;
+        setOrgs(orgList);
+        setLocations(locList);
+        setTargetOrgId((cur) => cur || orgList[0]?.id || "");
+        setOrgsLoaded(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
+  const load = useCallback(async () => {
+    if (!orgsLoaded) return;
+    try {
+      const effectiveOrg = targetOrgId;
       const qs = effectiveOrg
         ? `?organizationId=${encodeURIComponent(effectiveOrg)}&includeDrafts=true&includeArchived=true`
         : "?includeDrafts=true&includeArchived=true";
@@ -175,7 +192,7 @@ export function FounderStudioView({ token }: { token: string }) {
     } finally {
       setLoading(false);
     }
-  }, [token, targetOrgId, moduleKey, dashTargetRole]);
+  }, [token, orgsLoaded, targetOrgId, moduleKey, dashTargetRole]);
 
   useEffect(() => {
     void load();
@@ -434,7 +451,7 @@ export function FounderStudioView({ token }: { token: string }) {
             <h3 style={{ marginTop: 0 }}>Add a field</h3>
             <form onSubmit={handleAddField} className="form-grid">
               <label>
-                Field Key (<code>fld_*</code>)
+                <span>Field Key (<code>fld_*</code>)</span>
                 <input value={newKey} onChange={(e) => setNewKey(e.target.value)} required pattern="^fld_[a-z][a-z0-9_]{1,48}$" />
               </label>
               <label>

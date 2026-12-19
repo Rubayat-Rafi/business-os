@@ -20,6 +20,7 @@ import {
   formatDecimalScaled,
   parseDecimalScaled,
 } from "@businessos/business-rules";
+import { extractOcrStructuredData, readDocument } from "@businessos/integrations";
 import { ERROR_CODES, PERMISSIONS } from "@businessos/shared";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -27,6 +28,7 @@ import { AuditService } from "../common/audit.service.js";
 import type { AuthenticatedPrincipal } from "../common/auth.types.js";
 import { CurrentPrincipal, RequirePermissions, RequireTenantScope } from "../common/decorators.js";
 import { PrismaService } from "../prisma/prisma.service.js";
+import { buildBarcodeCandidates, lookupExternalUpc, normalizeUpc } from "./upc-lookup.js";
 
 const createProductSchema = z.object({
   sku: z.string().min(2).max(64),
@@ -267,6 +269,222 @@ export class InventoryController {
     }
 
     return balances;
+  }
+
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @Get("inventory/scan/:code")
+  async scanProduct(
+    @CurrentPrincipal() principal: AuthenticatedPrincipal,
+    @Param("code") rawCode: string,
+    @Query("locationId") locationId?: string,
+    @Query("lookupExternal") lookupExternal?: string,
+  ) {
+    const { trimmed: code, digits, candidates } = buildBarcodeCandidates(rawCode);
+    if (!code || code.length > 64) {
+      throw new BadRequestException("Enter a valid barcode, UPC, or SKU");
+    }
+
+    const orgId = principal.organizationId!;
+    if (locationId && principal.allowedLocationIds !== "ALL" && !principal.allowedLocationIds.includes(locationId)) {
+      throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Location denied" });
+    }
+
+    const prod = await this.prisma.product.findFirst({
+      where: {
+        organizationId: orgId,
+        OR: [
+          { upc: { in: candidates, mode: "insensitive" } },
+          { sku: { in: candidates, mode: "insensitive" } },
+        ],
+      },
+      include: { packageConversions: true },
+    });
+
+    if (!prod) {
+      const externalSuggestion =
+        lookupExternal !== "false" && /^\d{8,14}$/.test(digits) ? await lookupExternalUpc(digits) : null;
+      return {
+        found: false,
+        scannedCode: code,
+        normalizedDigits: digits || null,
+        product: null,
+        totalOnHandEaches: "0.0000",
+        balances: [],
+        recentMovements: [],
+        recentReceipts: [],
+        externalSuggestion,
+      };
+    }
+
+    const locationWhere: Prisma.LocationWhereInput = {
+      organizationId: orgId,
+      ...(locationId ? { id: locationId } : {}),
+      ...(principal.allowedLocationIds !== "ALL" && !locationId ? { id: { in: principal.allowedLocationIds } } : {}),
+    };
+
+    const [locations, movements, snapshots, rules, counts, receiptLines] = await Promise.all([
+      this.prisma.location.findMany({ where: locationWhere, orderBy: { code: "asc" } }),
+      this.prisma.inventoryMovement.findMany({
+        where: {
+          organizationId: orgId,
+          productId: prod.id,
+          ...(locationId
+            ? { locationId }
+            : principal.allowedLocationIds !== "ALL"
+              ? { locationId: { in: principal.allowedLocationIds } }
+              : {}),
+        },
+        include: { location: { select: { id: true, code: true, name: true } } },
+        orderBy: { occurredAtUtc: "desc" },
+      }),
+      this.prisma.externalStockSnapshot.findMany({
+        where: {
+          organizationId: orgId,
+          productId: prod.id,
+          ...(locationId ? { locationId } : {}),
+        },
+        orderBy: { asOfUtc: "desc" },
+      }),
+      this.prisma.reorderRule.findMany({
+        where: {
+          organizationId: orgId,
+          productId: prod.id,
+          ...(locationId ? { locationId } : {}),
+        },
+      }),
+      this.prisma.physicalCount.findMany({
+        where: {
+          organizationId: orgId,
+          productId: prod.id,
+          ...(locationId ? { locationId } : {}),
+        },
+        select: { locationId: true, productId: true, countedAtUtc: true },
+        orderBy: { countedAtUtc: "desc" },
+      }),
+      this.prisma.receiptLine.findMany({
+        where: {
+          organizationId: orgId,
+          productId: prod.id,
+          receipt: {
+            ...(locationId
+              ? { locationId }
+              : principal.allowedLocationIds !== "ALL"
+                ? { locationId: { in: principal.allowedLocationIds } }
+                : {}),
+          },
+        },
+        include: {
+          receipt: {
+            select: {
+              id: true,
+              referenceNumber: true,
+              status: true,
+              createdAt: true,
+              location: { select: { id: true, code: true, name: true } },
+            },
+          },
+        },
+        orderBy: { receipt: { createdAt: "desc" } },
+        take: 8,
+      }),
+    ]);
+
+    const latestOf = (rows: Array<{ occurredAtUtc: Date }>) =>
+      rows.reduce<Date | null>((max, r) => (!max || r.occurredAtUtc > max ? r.occurredAtUtc : max), null)?.toISOString() ?? null;
+
+    let totalScaled = 0n;
+    const balances = locations.map((loc) => {
+      const locMovements = movements.filter((m) => m.locationId === loc.id);
+      const latestSnapshot = snapshots.find((s) => s.locationId === loc.id) ?? null;
+      const rule = rules.find((r) => r.locationId === loc.id) ?? null;
+
+      let onHandEaches = "0.0000";
+      let authoritativeSource: string = loc.inventoryAuthorityMode;
+      let freshnessUtc: string | null = null;
+
+      if (loc.inventoryAuthorityMode === "external_authority") {
+        onHandEaches = latestSnapshot
+          ? formatDecimalScaled(parseDecimalScaled(latestSnapshot.quantityEaches.toString(), 4), 4)
+          : "0.0000";
+        freshnessUtc = latestSnapshot ? latestSnapshot.asOfUtc.toISOString() : null;
+        authoritativeSource = latestSnapshot
+          ? `external_authority (${latestSnapshot.sourceSystem})`
+          : "external_authority (stale/no snapshot)";
+      } else {
+        onHandEaches = computeInventoryBalance(locMovements.map((m) => m.quantityDeltaEaches.toString()));
+        const latestMove = locMovements[0];
+        freshnessUtc = latestMove ? latestMove.occurredAtUtc.toISOString() : null;
+      }
+
+      totalScaled += parseDecimalScaled(onHandEaches, 4);
+
+      const reorder = rule
+        ? computeReorderSuggestion({
+            onHandEaches,
+            minThresholdEaches: rule.minThresholdEaches.toString(),
+            targetStockEaches: rule.targetStockEaches.toString(),
+          })
+        : { shouldReorder: false, suggestedOrderEaches: "0.0000" };
+
+      const lastCount = counts.find((c) => c.locationId === loc.id)?.countedAtUtc ?? null;
+
+      return {
+        locationId: loc.id,
+        locationCode: loc.code,
+        locationName: loc.name,
+        inventoryAuthorityMode: loc.inventoryAuthorityMode,
+        authoritativeSource,
+        freshnessUtc,
+        onHandEaches,
+        shouldReorder: reorder.shouldReorder,
+        suggestedOrderEaches: reorder.suggestedOrderEaches,
+        lastReceivedUtc: latestOf(locMovements.filter((m) => m.movementType === "confirmed_receipt")),
+        lastSoldUtc: latestOf(locMovements.filter((m) => m.movementType === "pos_sale")),
+        lastCountedUtc: lastCount
+          ? lastCount.toISOString()
+          : latestOf(locMovements.filter((m) => m.movementType === "physical_count_adjustment")),
+      };
+    });
+
+    return {
+      found: true,
+      scannedCode: code,
+      normalizedDigits: digits || null,
+      product: {
+        id: prod.id,
+        sku: prod.sku,
+        upc: prod.upc,
+        name: prod.name,
+        baseUnit: prod.baseUnit,
+        casePackSize: prod.casePackSize,
+        customFields: prod.customFields,
+        packageConversions: prod.packageConversions,
+        createdAt: prod.createdAt,
+        updatedAt: prod.updatedAt,
+      },
+      totalOnHandEaches: formatDecimalScaled(totalScaled, 4),
+      balances,
+      recentMovements: movements.slice(0, 15).map((m) => ({
+        id: m.id,
+        movementType: m.movementType,
+        quantityDeltaEaches: m.quantityDeltaEaches.toString(),
+        note: m.note,
+        occurredAtUtc: m.occurredAtUtc,
+        location: m.location,
+      })),
+      recentReceipts: receiptLines.map((rl) => ({
+        id: rl.id,
+        receiptId: rl.receipt.id,
+        referenceNumber: rl.receipt.referenceNumber,
+        status: rl.receipt.status,
+        createdAt: rl.receipt.createdAt,
+        location: rl.receipt.location,
+        receivedQuantity: rl.receivedQuantity.toString(),
+        receivedUnit: rl.receivedUnit,
+        unitCost: rl.unitCost ? rl.unitCost.toString() : null,
+      })),
+      externalSuggestion: null,
+    };
   }
 
   @RequirePermissions(PERMISSIONS.INVENTORY_WRITE)
@@ -598,28 +816,50 @@ export class InventoryController {
     @CurrentPrincipal() principal: AuthenticatedPrincipal,
     @Query("locationId") locationId?: string,
     @Query("productId") productId?: string,
+    @Query("page") page?: string,
+    @Query("pageSize") pageSize?: string,
   ) {
     const orgId = principal.organizationId!;
     if (locationId && principal.allowedLocationIds !== "ALL" && !principal.allowedLocationIds.includes(locationId)) {
       throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Location denied" });
     }
-    return this.prisma.inventoryMovement.findMany({
-      where: {
-        organizationId: orgId,
-        ...(locationId
-          ? { locationId }
-          : principal.allowedLocationIds !== "ALL"
-            ? { locationId: { in: principal.allowedLocationIds } }
-            : {}),
-        ...(productId ? { productId } : {}),
-      },
-      include: {
-        location: { select: { id: true, code: true, name: true } },
-        product: { select: { id: true, sku: true, name: true } },
-      },
-      orderBy: { occurredAtUtc: "desc" },
-      take: 100,
-    });
+    const where = {
+      organizationId: orgId,
+      ...(locationId
+        ? { locationId }
+        : principal.allowedLocationIds !== "ALL"
+          ? { locationId: { in: principal.allowedLocationIds } }
+          : {}),
+      ...(productId ? { productId } : {}),
+    };
+    const include = {
+      location: { select: { id: true, code: true, name: true } },
+      product: { select: { id: true, sku: true, name: true } },
+    };
+
+    if (page === undefined) {
+      return this.prisma.inventoryMovement.findMany({
+        where,
+        include,
+        orderBy: { occurredAtUtc: "desc" },
+        take: 100,
+      });
+    }
+
+    const pageNum = Math.max(1, Number.parseInt(page, 10) || 1);
+    const sizeNum = Math.min(100, Math.max(1, Number.parseInt(pageSize ?? "15", 10) || 15));
+    const [items, total] = await Promise.all([
+      this.prisma.inventoryMovement.findMany({
+        where,
+        include,
+        orderBy: { occurredAtUtc: "desc" },
+        skip: (pageNum - 1) * sizeNum,
+        take: sizeNum,
+      }),
+      this.prisma.inventoryMovement.count({ where }),
+    ]);
+
+    return { items, total, page: pageNum, pageSize: sizeNum };
   }
 
   @RequirePermissions(PERMISSIONS.INVENTORY_READ)
@@ -732,5 +972,347 @@ export class InventoryController {
     });
 
     return movement;
+  }
+
+  @RequirePermissions(PERMISSIONS.INVENTORY_WRITE)
+  @Post("inventory/import-invoice-preview")
+  async previewInvoiceProducts(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
+    const schema = z.object({
+      fileName: z.string().min(1).max(160),
+      mimeType: z.string().min(3).max(100).default("application/pdf"),
+      contentBase64: z.string().min(1),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+
+    const rawBase64 = parsed.data.contentBase64.includes(",")
+      ? parsed.data.contentBase64.slice(parsed.data.contentBase64.indexOf(",") + 1)
+      : parsed.data.contentBase64;
+    const bytes = Buffer.from(rawBase64, "base64");
+    if (bytes.length === 0 || bytes.length > 15 * 1024 * 1024) {
+      throw new BadRequestException("File must be between 1 byte and 15 MB.");
+    }
+
+    const reading = await readDocument({
+      bytes,
+      mimeType: parsed.data.mimeType,
+      fileName: parsed.data.fileName,
+      maxOcrPages: 40,
+    });
+    const structured = extractOcrStructuredData(reading);
+    const vendor = structured.vendor?.trim() || null;
+
+    const existingProducts = await this.prisma.product.findMany({
+      where: { organizationId: principal.organizationId! },
+      select: { id: true, sku: true, upc: true },
+    });
+    const bySku = new Map<string, string>();
+    const byUpc = new Map<string, string>();
+    for (const p of existingProducts) {
+      bySku.set(p.sku.toLowerCase(), p.id);
+      if (p.upc) {
+        for (const c of buildBarcodeCandidates(p.upc).candidates) {
+          byUpc.set(c.toLowerCase(), p.id);
+        }
+      }
+    }
+
+    const grouped = new Map<
+      string,
+      {
+        key: string;
+        sku: string;
+        upc: string | null;
+        name: string;
+        size: string | null;
+        casePackSize: number | null;
+        totalCases: number;
+        casePrice: string | null;
+        bottleCost: string | null;
+        vendor: string | null;
+        occurrences: number;
+        existingProductId: string | null;
+      }
+    >();
+
+    for (const row of structured.lineItems) {
+      const rawCode = row.code?.trim() ?? "";
+      const rawUpc = row.upc?.trim() ?? "";
+      const canonicalUpc = normalizeUpc(rawUpc) ?? normalizeUpc(rawCode);
+      const sku = (rawCode || canonicalUpc || "").trim();
+      const name = (row.description?.trim() || sku).slice(0, 160);
+      if (!sku && !canonicalUpc) continue;
+      if (!name) continue;
+
+      const key = canonicalUpc ? `upc:${canonicalUpc}` : `sku:${sku.toLowerCase()}`;
+      const qtyNum = Number(String(row.quantity ?? "").replace(/,/g, ""));
+      const validQty = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 1;
+      const packNum = Number(String(row.casePackSize ?? "").replace(/[^0-9]/g, ""));
+      const packSize = Number.isInteger(packNum) && packNum >= 1 && packNum <= 500 ? packNum : null;
+      const bottleCost = row.bottleCost && /^\d+(?:\.\d{1,4})?$/.test(row.bottleCost.trim()) ? row.bottleCost.trim() : null;
+      const casePrice = row.unitPrice && /^\d+(?:\.\d{1,4})?$/.test(row.unitPrice.trim()) ? row.unitPrice.trim() : null;
+      const size = row.size?.trim() || null;
+
+      let existingProductId: string | null = null;
+      if (canonicalUpc) {
+        for (const c of buildBarcodeCandidates(canonicalUpc).candidates) {
+          const hit = byUpc.get(c.toLowerCase());
+          if (hit) {
+            existingProductId = hit;
+            break;
+          }
+        }
+      }
+      if (!existingProductId && sku) {
+        existingProductId = bySku.get(sku.toLowerCase()) ?? null;
+      }
+
+      const prev = grouped.get(key);
+      if (!prev) {
+        grouped.set(key, {
+          key,
+          sku: sku || canonicalUpc!,
+          upc: canonicalUpc,
+          name,
+          size,
+          casePackSize: packSize,
+          totalCases: Number(validQty.toFixed(4)),
+          casePrice,
+          bottleCost,
+          vendor,
+          occurrences: 1,
+          existingProductId,
+        });
+      } else {
+        prev.totalCases = Number((prev.totalCases + validQty).toFixed(4));
+        prev.occurrences += 1;
+        if (!prev.size && size) prev.size = size;
+        if ((!prev.casePackSize || prev.casePackSize <= 1) && packSize) prev.casePackSize = packSize;
+        if (bottleCost) prev.bottleCost = bottleCost;
+        if (casePrice) prev.casePrice = casePrice;
+      }
+    }
+
+    return {
+      fileName: parsed.data.fileName,
+      pages: reading.pages,
+      vendor,
+      rowCount: structured.lineItems.length,
+      items: Array.from(grouped.values()),
+      warnings: reading.warnings,
+    };
+  }
+
+  @RequirePermissions(PERMISSIONS.INVENTORY_WRITE)
+  @Post("inventory/import-products")
+  async importProducts(@CurrentPrincipal() principal: AuthenticatedPrincipal, @Body() body: unknown) {
+    const itemSchema = z.object({
+      sku: z.string().min(1).max(64),
+      upc: z.string().max(32).nullable().optional(),
+      name: z.string().min(1).max(160),
+      baseUnit: z.string().min(1).max(32).default("each"),
+      casePackSize: z.number().int().min(1).max(500).nullable().optional(),
+      size: z.string().max(40).nullable().optional(),
+      casePrice: z.string().regex(/^\d+(?:\.\d{1,4})?$/).nullable().optional(),
+      bottleCost: z.string().regex(/^\d+(?:\.\d{1,4})?$/).nullable().optional(),
+      vendor: z.string().max(160).nullable().optional(),
+      receiveCases: z.number().positive().max(100000).nullable().optional(),
+    });
+    const schema = z.object({
+      items: z.array(itemSchema).min(1).max(500),
+      locationId: z.string().uuid().optional(),
+      createReceipt: z.boolean().default(false),
+      confirmReceipt: z.boolean().default(false),
+      referenceNumber: z.string().min(2).max(80).optional(),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+
+    const orgId = principal.organizationId!;
+    if (parsed.data.createReceipt) {
+      if (!parsed.data.locationId) {
+        throw new BadRequestException("Pick a store to receive the imported products.");
+      }
+      if (principal.allowedLocationIds !== "ALL" && !principal.allowedLocationIds.includes(parsed.data.locationId)) {
+        throw new ForbiddenException({ code: ERROR_CODES.FORBIDDEN_LOCATION_SCOPE, message: "Location denied" });
+      }
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      let createdCount = 0;
+      let updatedCount = 0;
+      const savedProducts: Array<{ id: string; sku: string; upc: string | null; name: string }> = [];
+      const receiptPrep: Array<{ productId: string; qty: string; converted: string; unitCost: string | null }> = [];
+
+      for (const item of parsed.data.items) {
+        const canonicalUpc = item.upc ? normalizeUpc(item.upc) : null;
+        const upcCandidates = canonicalUpc ? buildBarcodeCandidates(canonicalUpc).candidates : [];
+        const packSize = item.casePackSize ?? null;
+
+        const meta: Record<string, string> = {};
+        if (item.size?.trim()) meta.size = item.size.trim();
+        if (item.vendor?.trim()) meta.vendor = item.vendor.trim();
+        if (item.bottleCost?.trim()) meta.netBottleCost = item.bottleCost.trim();
+        if (item.casePrice?.trim()) meta.casePrice = item.casePrice.trim();
+
+        let existing = await tx.product.findFirst({
+          where: {
+            organizationId: orgId,
+            OR: [
+              { sku: item.sku.trim() },
+              ...(upcCandidates.length > 0 ? [{ upc: { in: upcCandidates, mode: "insensitive" as const } }] : []),
+            ],
+          },
+          include: { packageConversions: true },
+        });
+
+        if (!existing) {
+          existing = await tx.product.create({
+            data: {
+              organizationId: orgId,
+              sku: item.sku.trim().slice(0, 64),
+              upc: canonicalUpc,
+              name: item.name.trim().slice(0, 160),
+              baseUnit: item.baseUnit.trim() || "each",
+              casePackSize: packSize,
+              customFields: meta as Prisma.InputJsonValue,
+            },
+            include: { packageConversions: true },
+          });
+          if (packSize && packSize > 1) {
+            await tx.packageConversion.create({
+              data: {
+                organizationId: orgId,
+                productId: existing.id,
+                fromUnit: "case",
+                toUnit: existing.baseUnit,
+                multiplier: packSize,
+              },
+            });
+          }
+          createdCount += 1;
+        } else {
+          const currentCustom =
+            existing.customFields && typeof existing.customFields === "object" && !Array.isArray(existing.customFields)
+              ? (existing.customFields as Record<string, unknown>)
+              : {};
+          const mergedCustom = { ...currentCustom, ...meta };
+          const nextPack = packSize && (!existing.casePackSize || existing.casePackSize <= 1 || packSize > 1) ? packSize : existing.casePackSize;
+          existing = await tx.product.update({
+            where: { id: existing.id },
+            data: {
+              name: item.name.trim().slice(0, 160),
+              upc: canonicalUpc ?? existing.upc,
+              casePackSize: nextPack,
+              customFields: mergedCustom as Prisma.InputJsonValue,
+            },
+            include: { packageConversions: true },
+          });
+          if (packSize && packSize > 1) {
+            const conv = existing.packageConversions.find((c) => c.fromUnit === "case" && c.toUnit === existing!.baseUnit);
+            if (!conv) {
+              await tx.packageConversion.create({
+                data: {
+                  organizationId: orgId,
+                  productId: existing.id,
+                  fromUnit: "case",
+                  toUnit: existing.baseUnit,
+                  multiplier: packSize,
+                },
+              });
+            } else if (conv.multiplier !== packSize) {
+              await tx.packageConversion.update({
+                where: { id: conv.id },
+                data: { multiplier: packSize },
+              });
+            }
+          }
+          updatedCount += 1;
+        }
+
+        savedProducts.push({ id: existing.id, sku: existing.sku, upc: existing.upc, name: existing.name });
+
+        if (parsed.data.createReceipt && item.receiveCases && item.receiveCases > 0) {
+          const mult = packSize ?? existing.casePackSize ?? 1;
+          const qtyStr = item.receiveCases.toFixed(4).replace(/\.?0+$/, "") || "1";
+          const converted = convertToBaseEaches(qtyStr, mult);
+          receiptPrep.push({
+            productId: existing.id,
+            qty: qtyStr,
+            converted,
+            unitCost: item.bottleCost?.trim() || item.casePrice?.trim() || null,
+          });
+        }
+      }
+
+      let receiptId: string | null = null;
+      let confirmed = false;
+
+      if (parsed.data.createReceipt && parsed.data.locationId && receiptPrep.length > 0) {
+        const refNum = parsed.data.referenceNumber?.trim() || `INV-IMP-${Date.now()}`;
+        const receipt = await tx.receipt.create({
+          data: {
+            organizationId: orgId,
+            locationId: parsed.data.locationId,
+            referenceNumber: refNum,
+            status: parsed.data.confirmReceipt ? "confirmed" : "draft",
+            ...(parsed.data.confirmReceipt ? { confirmedByUserId: principal.userId, confirmedAt: new Date(), receivedAt: new Date() } : {}),
+            createdByUserId: principal.userId,
+            notes: "Imported from distributor invoice PDF",
+          },
+        });
+        receiptId = receipt.id;
+
+        for (const line of receiptPrep) {
+          const createdLine = await tx.receiptLine.create({
+            data: {
+              organizationId: orgId,
+              receiptId: receipt.id,
+              productId: line.productId,
+              receivedQuantity: line.qty,
+              receivedUnit: "case",
+              convertedEachQty: line.converted,
+              ...(line.unitCost ? { unitCost: line.unitCost } : {}),
+            },
+          });
+          if (parsed.data.confirmReceipt) {
+            await tx.inventoryMovement.create({
+              data: {
+                organizationId: orgId,
+                locationId: parsed.data.locationId,
+                productId: line.productId,
+                movementType: "confirmed_receipt",
+                quantityDeltaEaches: line.converted,
+                sourceType: "receipt_line",
+                sourceId: createdLine.id,
+                sourceIdempotencyKey: `receipt-line:${createdLine.id}`,
+                note: `Confirmed invoice import ${refNum}`,
+                actorUserId: principal.userId,
+              },
+            });
+          }
+        }
+        confirmed = parsed.data.confirmReceipt;
+      }
+
+      return { createdCount, updatedCount, receiptId, confirmed, products: savedProducts };
+    });
+
+    await this.audit.record({
+      organizationId: orgId,
+      actorUserId: principal.userId,
+      action: "inventory.invoice_products.imported",
+      targetType: "product_import",
+      targetId: result.receiptId ?? orgId,
+      correlationId: principal.correlationId,
+      metadata: {
+        createdCount: result.createdCount,
+        updatedCount: result.updatedCount,
+        receiptId: result.receiptId,
+        confirmed: result.confirmed,
+      },
+    });
+
+    return result;
   }
 }

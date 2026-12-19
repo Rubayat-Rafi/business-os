@@ -18,7 +18,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { apiRequest, errorText } from "../api.ts";
+import { apiDownload, apiRequest, errorText } from "../api.ts";
 import { SegmentedMeterBar } from "../components/Charts.tsx";
 import { fileToBase64, inferMimeType, UPLOAD_ACCEPT } from "../components/PdfDropSave.tsx";
 import { SourcePreviewPanel } from "../components/SourcePreviewPanel.tsx";
@@ -52,13 +52,16 @@ interface OcrField {
 
 interface OcrLineItem {
   code: string;
+  upc?: string;
   description: string;
   quantity: string;
   unit: string;
   size: string;
+  casePackSize?: string;
   unitPrice: string;
   discount: string;
   amount: string;
+  bottleCost?: string;
   fuelGrade: string;
   page: number;
   evidence: string;
@@ -215,13 +218,16 @@ const KIND_LABEL: Record<string, string> = Object.fromEntries(DOC_KINDS.map((k) 
 
 const ALL_LINE_COLUMNS: Array<{ key: keyof Omit<OcrLineItem, "page" | "evidence">; label: string; always?: boolean; num?: boolean }> = [
   { key: "code", label: "Item / SKU" },
+  { key: "upc", label: "UPC" },
   { key: "description", label: "Description", always: true },
   { key: "quantity", label: "Qty", always: true, num: true },
   { key: "unit", label: "Unit" },
   { key: "size", label: "Size" },
+  { key: "casePackSize", label: "Pack", num: true },
   { key: "unitPrice", label: "Rate", always: true, num: true },
   { key: "discount", label: "Discount", num: true },
   { key: "amount", label: "Amount", always: true, num: true },
+  { key: "bottleCost", label: "Bottle Cost", num: true },
   { key: "fuelGrade", label: "Fuel Grade" },
 ];
 
@@ -253,13 +259,16 @@ function toDraft(r: OcrRecordRow): EditDraft {
 function blankLineItem(): OcrLineItem {
   return {
     code: "",
+    upc: "",
     description: "",
     quantity: "",
     unit: "",
     size: "",
+    casePackSize: "",
     unitPrice: "",
     discount: "",
     amount: "",
+    bottleCost: "",
     fuelGrade: "",
     page: 1,
     evidence: "Added manually",
@@ -301,6 +310,8 @@ export function OcrScannerView({
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [activeScans, setActiveScans] = useState<ActiveScanJob[]>([]);
+  const activeScansRef = useRef<ActiveScanJob[]>([]);
+  activeScansRef.current = activeScans;
   const [banner, setBanner] = useState<{ text: string; tab?: string; tabLabel?: string } | null>(null);
   const [error, setError] = useState("");
 
@@ -310,8 +321,13 @@ export function OcrScannerView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const [activeRecord, setActiveRecord] = useState<OcrRecordRow | null>(null);
+  const activeRecordRef = useRef<OcrRecordRow | null>(null);
+  activeRecordRef.current = activeRecord;
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
+  const lastAutoOpenedRef = useRef("");
   const [showPreview, setShowPreview] = useState(true);
   const [showAllCols, setShowAllCols] = useState(false);
   const [detailTab, setDetailTab] = useState<"lines" | "tables" | "fields" | "raw">("lines");
@@ -378,7 +394,18 @@ export function OcrScannerView({
   );
 
   useEffect(() => {
-    if (selectedRecordId && (!activeRecord || activeRecord.id !== selectedRecordId)) {
+    if (!selectedRecordId) {
+      if (lastAutoOpenedRef.current) {
+        lastAutoOpenedRef.current = "";
+        setActiveRecord(null);
+        setDraft(null);
+        setEditing(false);
+      }
+      return;
+    }
+    if (lastAutoOpenedRef.current === selectedRecordId) return;
+    if (!activeRecord || activeRecord.id !== selectedRecordId) {
+      lastAutoOpenedRef.current = selectedRecordId;
       void openRecord(selectedRecordId);
     }
   }, [selectedRecordId, activeRecord, openRecord]);
@@ -392,7 +419,7 @@ export function OcrScannerView({
     if (!hasPendingJobs) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
-      const pending = activeScans.filter((j) => j.status === "queued" || j.status === "extracting");
+      const pending = activeScansRef.current.filter((j) => j.status === "queued" || j.status === "extracting");
       if (pending.length === 0) return;
       let shouldReload = false;
       let openAfterId = "";
@@ -434,7 +461,7 @@ export function OcrScannerView({
       }
       if (shouldReload) {
         await loadList();
-        if (openAfterId && !activeRecord && !editing) {
+        if (openAfterId && !activeRecordRef.current && !editingRef.current) {
           await openRecord(openAfterId);
         }
       }
@@ -444,7 +471,7 @@ export function OcrScannerView({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [hasPendingJobs, activeScans, token, loadList, activeRecord, editing, openRecord]);
+  }, [hasPendingJobs, token, loadList, openRecord]);
 
   async function scanFiles(list: FileList | File[]) {
     const files = Array.from(list);
@@ -688,17 +715,7 @@ export function OcrScannerView({
     try {
       const qs = new URLSearchParams();
       if (selectedLocationId) qs.set("locationId", selectedLocationId);
-      const res = await fetch(`/api/v1/ocr-records/export${qs.toString() ? `?${qs.toString()}` : ""}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error("Export failed");
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "ocr-records-export.csv";
-      a.click();
-      URL.revokeObjectURL(url);
+      await apiDownload(`/ocr-records/export${qs.toString() ? `?${qs.toString()}` : ""}`, token, "ocr-records-export.csv");
     } catch (err) {
       setError(errorText(err));
     }

@@ -10,7 +10,12 @@ import { PrismaService } from "../prisma/prisma.service.js";
 
 const OBLIGATION_STATE: Record<string, string> = { overdue: "overdue", due: "due soon", draft: "needs a date" };
 
-
+function parseDateBound(raw: string | undefined, endOfDay: boolean): Date | null {
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) return null;
+  const iso = `${raw.trim()}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`;
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
 
 @ApiTags("Exception-First Owner Dashboard")
 @ApiBearerAuth()
@@ -24,6 +29,8 @@ export class DashboardController {
   async getOverview(
     @CurrentPrincipal() principal: AuthenticatedPrincipal,
     @Query("locationId") locationId?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
   ) {
     const orgId = principal.organizationId!;
     if (locationId && principal.allowedLocationIds !== "ALL" && !principal.allowedLocationIds.includes(locationId)) {
@@ -32,6 +39,16 @@ export class DashboardController {
         message: "Location access denied",
       });
     }
+
+    const fromDate = parseDateBound(from, false);
+    const toDate = parseDateBound(to, true);
+    const dateRangeFilter =
+      fromDate || toDate
+        ? {
+            ...(fromDate ? { gte: fromDate } : {}),
+            ...(toDate ? { lte: toDate } : {}),
+          }
+        : null;
 
     const locationWhere = locationId
       ? { id: locationId, organizationId: orgId }
@@ -45,18 +62,39 @@ export class DashboardController {
     });
     const scopedLocIds = locations.map((l) => l.id);
 
+    const obligationScopeWhere = locationId
+      ? { locationId }
+      : { OR: [{ locationId: { in: scopedLocIds } }, { locationId: null }] };
+
     const [obligations, reconciliations, movements, rules, snapshots, tasks, connections, recentAttendance, awaitingInvoice, inboxPending] =
       await Promise.all([
         this.prisma.obligation.findMany({
           where: {
             organizationId: orgId,
             status: { in: ["draft", "upcoming", "due", "overdue"] },
-            ...(locationId ? { locationId } : { OR: [{ locationId: { in: scopedLocIds } }, { locationId: null }] }),
+            AND: [
+              obligationScopeWhere,
+              ...(dateRangeFilter
+                ? [
+                    {
+                      OR: [
+                        { dueDate: dateRangeFilter },
+                        { dueDate: null, expiryDate: dateRangeFilter },
+                        { dueDate: null, expiryDate: null, createdAt: dateRangeFilter },
+                      ],
+                    },
+                  ]
+                : []),
+            ],
           },
           orderBy: [{ dueDate: "asc" }, { expiryDate: "asc" }],
         }),
         this.prisma.fuelReconciliation.findMany({
-          where: { organizationId: orgId, locationId: { in: scopedLocIds } },
+          where: {
+            organizationId: orgId,
+            locationId: { in: scopedLocIds },
+            ...(dateRangeFilter ? { createdAt: dateRangeFilter } : {}),
+          },
           orderBy: { createdAt: "desc" },
         }),
         this.prisma.inventoryMovement.findMany({
@@ -87,9 +125,20 @@ export class DashboardController {
           orderBy: { eventTimeUtc: "desc" },
         }),
         this.prisma.fuelDelivery.count({
-          where: { organizationId: orgId, locationId: { in: scopedLocIds }, status: "awaiting_invoice" },
+          where: {
+            organizationId: orgId,
+            locationId: { in: scopedLocIds },
+            status: "awaiting_invoice",
+            ...(dateRangeFilter ? { deliveryTimestamp: dateRangeFilter } : {}),
+          },
         }),
-        this.prisma.reviewTask.count({ where: { organizationId: orgId, status: "pending_review" } }),
+        this.prisma.reviewTask.count({
+          where: {
+            organizationId: orgId,
+            status: "pending_review",
+            ...(dateRangeFilter ? { createdAt: dateRangeFilter } : {}),
+          },
+        }),
       ]);
 
     const flaggedFuel = reconciliations.filter((r) =>

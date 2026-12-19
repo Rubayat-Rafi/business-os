@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ScanBarcode } from "lucide-react";
 import { apiRequest, errorText } from "../api.ts";
 import { InlineConfigRequestWidget, useModuleMetadata } from "../components/MetadataRenderer.tsx";
 import { Badge, Empty, TableSkeleton, dateTime, storeLabel } from "../components/ui.tsx";
 import { PdfDropSave } from "../components/PdfDropSave.tsx";
+import { ProductScannerPanel } from "./ProductScannerPanel.tsx";
 import { ReceivingView } from "./ReceivingView.tsx";
 
 interface BalanceRow {
@@ -68,13 +70,37 @@ interface MovementRow {
   product: { sku: string; name: string };
 }
 
+function splitCsvLine(line: string): string[] {
+  const cols: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      cols.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cols.push(current.trim());
+  return cols;
+}
+
 function parseSimplePosCsv(raw: string) {
   const lines = raw.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length < 2) return [];
-  const headers = lines[0]!.split(",").map((h) => h.trim().toLowerCase());
+  const headers = splitCsvLine(lines[0]!).map((h) => h.toLowerCase());
   const rows = [];
   for (let i = 1; i < lines.length; i += 1) {
-    const cols = lines[i]!.split(",").map((c) => c.trim());
+    const cols = splitCsvLine(lines[i]!);
     const pick = (...names: string[]) => {
       for (const n of names) {
         const idx = headers.indexOf(n);
@@ -106,11 +132,15 @@ export function InventoryView({
   selectedLocationId: string;
   selectedRecordId?: string;
 }) {
-  const [subTab, setSubTab] = useState<"stock" | "receiving" | "adjust" | "pos">("stock");
+  const [subTab, setSubTab] = useState<"stock" | "scanner" | "receiving" | "adjust" | "pos">("stock");
   const [balances, setBalances] = useState<BalanceRow[]>([]);
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [imports, setImports] = useState<ImportBatchRow[]>([]);
   const [movements, setMovements] = useState<MovementRow[]>([]);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(15);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const [showManual, setShowManual] = useState(false);
   const [productId, setProductId] = useState("");
@@ -143,32 +173,79 @@ export function InventoryView({
     selectedLocationId || undefined,
   );
 
+  const movementsReqId = useRef(0);
+  const prevLocForHistory = useRef(selectedLocationId);
+
+  const loadMovements = useCallback(
+    async (page: number, pageSize: number) => {
+      const reqId = ++movementsReqId.current;
+      setHistoryLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (selectedLocationId) params.set("locationId", selectedLocationId);
+        params.set("page", String(page));
+        params.set("pageSize", String(pageSize));
+        const res = await apiRequest<{ items: MovementRow[]; total: number; page: number; pageSize: number }>(
+          `/inventory/movements?${params.toString()}`,
+          { token },
+        );
+        if (reqId !== movementsReqId.current) return;
+        setMovements(res.items);
+        setHistoryTotal(res.total);
+      } catch (err) {
+        if (reqId !== movementsReqId.current) return;
+        setError(errorText(err));
+      } finally {
+        if (reqId === movementsReqId.current) setHistoryLoading(false);
+      }
+    },
+    [token, selectedLocationId],
+  );
+
   const load = useCallback(async () => {
     try {
       const qs = selectedLocationId ? `?locationId=${encodeURIComponent(selectedLocationId)}` : "";
-      const [bal, prods, imps, moves] = await Promise.all([
+      const [bal, prods, imps] = await Promise.all([
         apiRequest<BalanceRow[]>(`/inventory/balances${qs}`, { token }),
         apiRequest<ProductRow[]>("/products", { token }),
         apiRequest<ImportBatchRow[]>(`/inventory/imports${qs}`, { token }).catch(() => []),
-        apiRequest<MovementRow[]>(`/inventory/movements${qs}`, { token }).catch(() => []),
       ]);
       setBalances(bal);
       setProducts(prods);
       setImports(imps);
-      setMovements(moves);
-      if (prods[0] && !productId) setProductId(prods[0].id);
-      if (locations[1] && !transferDestId) setTransferDestId(locations[1].id);
+      setProductId((cur) => (cur && prods.some((p) => p.id === cur) ? cur : (prods[0]?.id ?? "")));
       setError("");
     } catch (err) {
       setError(errorText(err));
     } finally {
       setLoading(false);
     }
-  }, [token, selectedLocationId, productId, locations, transferDestId]);
+  }, [token, selectedLocationId]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (prevLocForHistory.current !== selectedLocationId) {
+      prevLocForHistory.current = selectedLocationId;
+      if (historyPage !== 1) {
+        setHistoryPage(1);
+        return;
+      }
+    }
+    void loadMovements(historyPage, historyPageSize);
+  }, [loadMovements, selectedLocationId, historyPage, historyPageSize]);
+
+  const sourceLocId = selectedLocationId || locations[0]?.id || "";
+  const transferTargets = locations.filter((l) => l.id !== sourceLocId);
+
+  useEffect(() => {
+    setTransferDestId((cur) => {
+      if (cur && cur !== sourceLocId && locations.some((l) => l.id === cur)) return cur;
+      return locations.find((l) => l.id !== sourceLocId)?.id ?? "";
+    });
+  }, [locations, sourceLocId]);
 
   async function handleReceiveDraft(e: React.FormEvent) {
     e.preventDefault();
@@ -226,7 +303,8 @@ export function InventoryView({
         body: { locationId: locId, productId, countedEaches: countEaches, reason: countReason },
       });
       setMessage("Count saved. On hand now matches the count.");
-      await load();
+      await Promise.all([load(), loadMovements(1, historyPageSize)]);
+      setHistoryPage(1);
     } catch (err) {
       setError(errorText(err));
     }
@@ -251,7 +329,8 @@ export function InventoryView({
         },
       });
       setMessage("Change saved.");
-      await load();
+      await Promise.all([load(), loadMovements(1, historyPageSize)]);
+      setHistoryPage(1);
     } catch (err) {
       setError(errorText(err));
     }
@@ -297,7 +376,8 @@ export function InventoryView({
       );
       setPreviewResult(null);
       setMessage(`Register import added to stock: ${res.postedMovements} change${res.postedMovements === 1 ? "" : "s"}${res.skippedDuplicates > 0 ? `, ${res.skippedDuplicates} already imported before and skipped` : ""}.`);
-      await load();
+      await Promise.all([load(), loadMovements(1, historyPageSize)]);
+      setHistoryPage(1);
     } catch (err) {
       setError(errorText(err));
     }
@@ -315,11 +395,18 @@ export function InventoryView({
             {lastCommitted?.committedAt && ` Last register import: ${dateTime(lastCommitted.committedAt)}.`}
           </p>
         </div>
-        <InlineConfigRequestWidget token={token} moduleKey="inventory_product" />
+        <div className="page-actions">
+          <InlineConfigRequestWidget token={token} moduleKey="inventory_product" />
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setSubTab("scanner")}>
+            <ScanBarcode />
+            Scan barcode
+          </button>
+        </div>
       </div>
 
       <div className="segmented">
         <button type="button" className={subTab === "stock" ? "active" : ""} onClick={() => setSubTab("stock")}>Stock</button>
+        <button type="button" className={subTab === "scanner" ? "active" : ""} onClick={() => setSubTab("scanner")}>Barcode scanner</button>
         <button type="button" className={subTab === "receiving" ? "active" : ""} onClick={() => setSubTab("receiving")}>Deliveries</button>
         <button type="button" className={subTab === "adjust" ? "active" : ""} onClick={() => setSubTab("adjust")}>Counts and changes</button>
         <button type="button" className={subTab === "pos" ? "active" : ""} onClick={() => setSubTab("pos")}>Register import</button>
@@ -394,7 +481,15 @@ export function InventoryView({
                   {balances.map((b) => {
                     const prod = products.find((p) => p.id === b.productId);
                     return (
-                      <tr key={`${b.locationId}-${b.productId}`} style={{ background: selectedRecordId === b.productId ? "var(--primary-soft)" : undefined }}>
+                      <tr
+                        key={`${b.locationId}-${b.productId}`}
+                        style={{
+                          background:
+                            selectedRecordId === b.productId || selectedRecordId === `${b.locationId}:${b.sku}`
+                              ? "var(--primary-soft)"
+                              : undefined,
+                        }}
+                      >
                         <td><span className="store-tag">{b.locationCode}</span></td>
                         <td>
                           <div style={{ fontWeight: 550 }}>{b.productName}</div>
@@ -442,8 +537,27 @@ export function InventoryView({
         </>
       )}
 
+      {subTab === "scanner" && (
+        <ProductScannerPanel
+          token={token}
+          locations={locations}
+          selectedLocationId={selectedLocationId}
+          onChanged={() => {
+            void load();
+            void loadMovements(1, historyPageSize);
+          }}
+        />
+      )}
+
       {subTab === "receiving" && (
-        <ReceivingView token={token} selectedLocationId={selectedLocationId} onConfirmed={() => void load()} />
+        <ReceivingView
+          token={token}
+          selectedLocationId={selectedLocationId}
+          onConfirmed={() => {
+            void load();
+            void loadMovements(1, historyPageSize);
+          }}
+        />
       )}
 
       {subTab === "adjust" && (
@@ -512,12 +626,16 @@ export function InventoryView({
                 {adjType === "transfer_out" && (
                   <label>
                     To store
-                    <select value={transferDestId} onChange={(e) => setTransferDestId(e.target.value)}>
-                      {locations.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {storeLabel(l)}
-                        </option>
-                      ))}
+                    <select value={transferDestId} onChange={(e) => setTransferDestId(e.target.value)} disabled={transferTargets.length === 0}>
+                      {transferTargets.length === 0 ? (
+                        <option value="">No other store available</option>
+                      ) : (
+                        transferTargets.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {storeLabel(l)}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </label>
                 )}
@@ -526,7 +644,11 @@ export function InventoryView({
                   <input value={adjReason} onChange={(e) => setAdjReason(e.target.value)} required />
                 </label>
                 <div style={{ alignSelf: "end" }}>
-                  <button type="submit" className="btn btn-primary">
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={adjType === "transfer_out" && transferTargets.length === 0}
+                  >
                     Save change
                   </button>
                 </div>
@@ -535,47 +657,107 @@ export function InventoryView({
           </div>
 
           <div className="card flush">
-            <div className="card-header">
-              <h3 className="card-title">Stock history</h3>
+            <div className="card-header" style={{ flexWrap: "wrap", gap: "0.75rem" }}>
+              <div>
+                <h3 className="card-title">Stock history</h3>
+                {historyTotal > 0 && (
+                  <p className="card-sub">
+                    Showing {Math.min((historyPage - 1) * historyPageSize + 1, historyTotal)}–
+                    {Math.min(historyPage * historyPageSize, historyTotal)} of {historyTotal.toLocaleString()}
+                  </p>
+                )}
+              </div>
+              <label className="row small" style={{ fontWeight: 500, gap: "0.45rem" }}>
+                <span>Rows</span>
+                <select
+                  aria-label="Stock history rows per page"
+                  value={historyPageSize}
+                  onChange={(e) => {
+                    setHistoryPageSize(Number(e.target.value));
+                    setHistoryPage(1);
+                  }}
+                  style={{ width: "auto", minWidth: 72 }}
+                >
+                  <option value={10}>10</option>
+                  <option value={15}>15</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+              </label>
             </div>
-            {loading && movements.length === 0 ? (
+            {(loading || historyLoading) && movements.length === 0 ? (
               <TableSkeleton columns={6} rows={5} />
             ) : movements.length === 0 ? (
               <Empty title="No changes yet" />
             ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>When</th>
-                      <th>Store</th>
-                      <th>Product</th>
-                      <th>What</th>
-                      <th className="num">Units</th>
-                      <th>Note</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {movements.map((m) => {
-                      const delta = Number(m.quantityDeltaEaches);
-                      return (
-                        <tr key={m.id}>
-                          <td className="small">{dateTime(m.occurredAtUtc)}</td>
-                          <td>
-                            <span className="store-tag">{m.location.code}</span>
-                          </td>
-                          <td>{m.product.name}</td>
-                          <td>{MOVEMENT_LABEL[m.movementType] ?? m.movementType.replace(/_/g, " ")}</td>
-                          <td className="num" style={{ fontWeight: 600, color: delta < 0 ? "var(--danger-text)" : undefined }}>
-                            {delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()}
-                          </td>
-                          <td className="muted">{m.note ?? ""}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>When</th>
+                        <th>Store</th>
+                        <th>Product</th>
+                        <th>What</th>
+                        <th className="num">Units</th>
+                        <th>Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {movements.map((m) => {
+                        const delta = Number(m.quantityDeltaEaches);
+                        return (
+                          <tr key={m.id}>
+                            <td className="small">{dateTime(m.occurredAtUtc)}</td>
+                            <td>
+                              <span className="store-tag">{m.location.code}</span>
+                            </td>
+                            <td>{m.product.name}</td>
+                            <td>{MOVEMENT_LABEL[m.movementType] ?? m.movementType.replace(/_/g, " ")}</td>
+                            <td className="num" style={{ fontWeight: 600, color: delta < 0 ? "var(--danger-text)" : undefined }}>
+                              {delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()}
+                            </td>
+                            <td className="muted">{m.note ?? ""}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {historyTotal > historyPageSize && (
+                  <div
+                    className="row between"
+                    style={{
+                      padding: "0.75rem 1.25rem",
+                      borderTop: "1px solid var(--border)",
+                      flexWrap: "wrap",
+                      gap: "0.5rem",
+                    }}
+                  >
+                    <span className="small muted">
+                      Page {historyPage} of {Math.max(1, Math.ceil(historyTotal / historyPageSize))}
+                    </span>
+                    <div className="row" style={{ gap: "0.4rem" }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={historyPage <= 1 || historyLoading}
+                        onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={historyPage >= Math.ceil(historyTotal / historyPageSize) || historyLoading}
+                        onClick={() => setHistoryPage((p) => p + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
