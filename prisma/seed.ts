@@ -10,8 +10,8 @@ function hashPassword(password: string): string {
 
 export async function runSeed(prisma: PrismaClient): Promise<void> {
   if (process.env.NODE_ENV === "production") throw new Error("Synthetic seed requires a development or test environment");
-  const storeCountRaw = Number(process.env.SEED_SYNTHETIC_STORE_COUNT ?? "10");
-  const summitStoreCount = Number.isFinite(storeCountRaw) && storeCountRaw >= 1 ? Math.floor(storeCountRaw) : 10;
+  const storeCountRaw = Number(process.env.SEED_SYNTHETIC_STORE_COUNT ?? "9");
+  const summitStoreCount = Number.isFinite(storeCountRaw) && storeCountRaw >= 1 ? Math.floor(storeCountRaw) : 9;
 
   const defaultDevPasswordHash = hashPassword("BusinessOS-Dev-2026!");
 
@@ -116,33 +116,35 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
     },
   });
 
-  // 3. Dynamic Locations (10 Star Mike Businesses)
-  const starMikeNames = [
-    "Star Mike #01 Airline Hwy Fuel & Mart",
-    "Star Mike #02 Chef Menteur Travel Center",
-    "Star Mike #03 Veterans Memorial Express",
-    "Star Mike #04 Canal Street Liquor & Fuel",
-    "Star Mike #05 Lapalco Blvd Corner Stop",
-    "Star Mike #06 Barataria Quick Mart",
-    "Star Mike #07 Causeway Diesel & Deli",
-    "Star Mike #08 Clearview Parkway Station",
-    "Star Mike #09 Marrero Spirits & Fuel",
-    "Star Mike #10 I-10 Corridor Fleet Plaza",
+  // 3. Dynamic Locations (9 Star Mike Businesses)
+  const starMikeStores: Array<{ name: string; address: string }> = [
+    { name: "Greg’s Mart", address: "2551 Ames Blvd Marrero" },
+    { name: "Star Convenience", address: "2950 Belle Chasse Hwy Gretna" },
+    { name: "D’s Express", address: "701 Behrman Hwy Gretna" },
+    { name: "Star wine and Liqour #5", address: "9850 Hwy 23 Belle Chasse" },
+    { name: "Star wine and Liqour #6", address: "14715 Hwy 23 Belle Chasse" },
+    { name: "Star", address: "2023 Williams Blvd Kenner" },
+    { name: "Star Gas, Liqour and Groceries", address: "3915 Williams Blvd, Kenner" },
+    { name: "Star gas and Liqour 12", address: "234 Duhon Rd, Lafayette" },
+    { name: "More for less", address: "485 ridge Rd Lafayette" },
   ];
   const summitLocations = [];
   for (let i = 1; i <= summitStoreCount; i++) {
     const code = `SM-${String(i).padStart(2, "0")}`;
-    const storeName = starMikeNames[i - 1] ?? `Star Mike #${String(i).padStart(2, "0")} Fuel & Mart`;
+    const storeInfo = starMikeStores[i - 1] ?? {
+      name: `Star Mike #${String(i).padStart(2, "0")} Fuel & Mart`,
+      address: `${100 + i * 12} Corridor Pkwy, New Orleans, LA`,
+    };
     const authorityMode =
       i % 2 === 0 ? InventoryAuthorityMode.external_authority : InventoryAuthorityMode.businessos_ledger;
     const loc = await prisma.location.upsert({
       where: { organizationId_code: { organizationId: summitOrg.id, code } },
-      update: { name: storeName },
+      update: { name: storeInfo.name, address: storeInfo.address },
       create: {
         organizationId: summitOrg.id,
         code,
-        name: storeName,
-        address: `${100 + i * 12} Corridor Pkwy, New Orleans, LA`,
+        name: storeInfo.name,
+        address: storeInfo.address,
         timezone: "America/Chicago",
         locationType: i % 3 === 0 ? "convenience_liquor" : "gas_convenience",
         inventoryAuthorityMode: authorityMode,
